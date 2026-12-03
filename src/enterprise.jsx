@@ -91,6 +91,13 @@ export function frameHeight(viewport, top, wide) {
   const v = Number(viewport) || 0, t = Math.max(0, Number(top) || 0);
   return Math.max(420, Math.round(v - t - (wide ? FRAME_BOTTOM_WIDE : FRAME_BOTTOM_NARROW)));
 }
+// Midwest scrolls inside its main column, not the window: add back every scroll above the frame, so the answer is
+// where the frame starts with the page at its top, however far down the page was when the tab opened.
+export function frameTop(f, win) {
+  let top = f.getBoundingClientRect().top + (Number(win.scrollY) || 0);
+  for (let el = f.parentElement; el && el !== win.document.body; el = el.parentElement) top += Number(el.scrollTop) || 0;
+  return top;
+}
 function useFrameHeight(ref) {
   const [h, setH] = useState(0);
   useEffect(() => {
@@ -103,7 +110,7 @@ function useFrameHeight(ref) {
       raf = later(() => {
         const f = ref.current; if (!f) return;
         const vv = window.visualViewport;
-        const top = f.getBoundingClientRect().top + (window.scrollY || 0);
+        const top = frameTop(f, window);
         setH(frameHeight(vv ? vv.height : window.innerHeight, top, window.innerWidth > 768));
       });
     };
