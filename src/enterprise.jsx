@@ -8,6 +8,7 @@
 // Shown to the pilot logins the server names (ENTERPRISE_PILOT_USERS), or to every login when the server has
 // ENTERPRISE_OPEN_REQUESTS=on (DYFRENT issue 1488): a login J has not approved yet sees Ask to join instead of the frame.
 import React, { useState, useEffect, useRef } from "react";
+import WakeSetup from "./enterprise_wake.jsx";
 
 export const NETWORK_APP = "https://www.dyfrent.app";
 export const FRAME_PROTOCOL = "dyfrent.enterprise.frame/1";
@@ -15,6 +16,8 @@ export const NETWORK_PAGES = [
   { id: "netprofile", view: "profile", label: "Profile", icon: "users" },
   { id: "network", view: "network", label: "Network", icon: "target" },
   { id: "netmessages", view: "messages", label: "Messages", icon: "file" },
+  // Wake hooks (Dec 3 2026): set up your own Claude as your agent, and have it wake on its own. Drawn here, not framed.
+  { id: "netclaude", view: "wake", label: "My Claude", icon: "brain" },
 ];
 const API = "/api/enterprise-network";
 const post = async (body) => {
@@ -154,6 +157,7 @@ export function NetworkPage({ view, currentUser, pilotState, setPilotState, setP
   if (!pilotState.pilot) return null;
   const signedOut = () => setPilotState(s => ({ ...s, session: false }));
   if (!pilotState.session) return <ConfirmPassword currentUser={currentUser} onDone={() => setPilotState(s => ({ ...s, session: true }))} />;
+  if (view === "wake") return <JoinGate onSignedOut={signedOut}><WakeSetup call={post} personName={currentUser && currentUser.name} onSignedOut={signedOut} /></JoinGate>;
   return <JoinGate onSignedOut={signedOut}><NetworkFrame view={view} onSignedOut={signedOut} onGo={setPage} onPass={onPass} /></JoinGate>;
 }
 
