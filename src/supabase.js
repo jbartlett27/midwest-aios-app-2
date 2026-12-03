@@ -312,6 +312,17 @@ async function saveUser(user) {
     return { ok: !!(out && out.ok === true), code: out && out.code ? String(out.code) : '' };
   } catch (e) { console.error('Save user:', e); return { ok: false }; }
 }
+// View as another user (Dec 3 2026): master login only, checked and logged on the server (mw_view_as).
+async function viewAs(asId, action) {
+  try {
+    const out = await rpc('mw_view_as', { p_session: sessionToken(), p_as: String(asId || ''), p_action: action === 'stop' ? 'stop' : 'start' });
+    return out && typeof out === 'object' ? out : { ok: false };
+  } catch (e) { console.error('View as:', e); return { ok: false }; }
+}
+async function viewAsLog() {
+  try { const out = await rpc('mw_view_as_log_read', { p_session: sessionToken() }); return out && out.ok === true && Array.isArray(out.log) ? out.log : []; }
+  catch (e) { return []; }
+}
 async function deleteUser(id) {
   try {
     const out = await rpc('mw_user_delete', { p_session: sessionToken(), p_id: String(id || '') });
@@ -566,6 +577,8 @@ export const db = {
   async loginUser(u, p) { return loginUser(u, p); },
   async saveUser(user) { return saveUser(user); },
   async deleteUser(id) { return deleteUser(id); },
+  async viewAs(asId, action) { return viewAs(asId, action); },
+  async viewAsLog() { return viewAsLog(); },
   async seedSafe(initJobs, initLI, initV, initC, initR) {
     await Promise.all([
       upsertMany('vendors', initV.map(vendorToDb)),

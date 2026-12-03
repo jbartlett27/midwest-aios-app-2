@@ -5,6 +5,7 @@ import { poBillAmount } from './poBill.js';
 import { DOCUMENT_STATUSES_ID, documentStatusChanges, parseDocumentStatuses, readDocumentStatuses } from './documentStatuses.js';
 import DateInput from './DateInput.jsx';
 import { NETWORK_PAGES, NetworkPage, NetworkBell, useNetworkPilot, networkSignIn, networkSignOut } from './enterprise.jsx';
+import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewAs, saveViewAs } from './viewAs.jsx';
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
@@ -1652,7 +1653,10 @@ function MidwestAIOSInner() {
 
 
   // Auth state
-  const [currentUser, setCurrentUser] = useState(()=>{try{const u=JSON.parse(sessionStorage.getItem("mw_user"));if(u&&typeof u==="object"&&"password" in u){delete u.password;sessionStorage.setItem("mw_user",JSON.stringify(u))}return u}catch{return null}});// Nov 26 2026: a tab signed in before passwords moved to the server still held one here; it is dropped
+  const [signedInUser, setCurrentUser] = useState(()=>{try{const u=JSON.parse(sessionStorage.getItem("mw_user"));if(u&&typeof u==="object"&&"password" in u){delete u.password;sessionStorage.setItem("mw_user",JSON.stringify(u))}return u}catch{return null}});// Nov 26 2026: a tab signed in before passwords moved to the server still held one here; it is dropped
+  // View as another user (Dec 3 2026): the master login sees the app as the person it picks (src/viewAs.jsx).
+  const [viewAsUser, setViewAsUser] = useState(readViewAs);
+  const currentUser = effectiveUser(signedInUser, viewAsUser);
   const [loginError, setLoginError] = useState("");
   const [showLegacyLogin, setShowLegacyLogin] = useState(true);
   // Clerk auth integration
@@ -1687,11 +1691,11 @@ function MidwestAIOSInner() {
   },[clerkUser.isLoaded,clerkUser.isSignedIn]);
   const userRole = currentUser?.role || null; // admin, office, sales
   const userRepId = currentUser?.rep_id || null;
-  const logout = () => { networkSignOut(); setCurrentUser(null); sessionStorage.removeItem("mw_user"); if(clerkEnabled&&clerkAuth.isSignedIn)clerkSignOut().catch(()=>{}); };
+  const logout = () => { networkSignOut(); setCurrentUser(null); sessionStorage.removeItem("mw_user"); setViewAsUser(null); saveViewAs(null); if(clerkEnabled&&clerkAuth.isSignedIn)clerkSignOut().catch(()=>{}); };
 
 
   const [page, setPage] = useState("dashboard");
-  const [networkPilot, setNetworkPilot] = useNetworkPilot(currentUser);   // DYFRENT Network tabs (issue 3): pilot logins only
+  const [networkPilot, setNetworkPilot] = useNetworkPilot(signedInUser);   // DYFRENT Network tabs (issue 3): pilot logins only
   useEffect(()=>{if(page==="jobs"&&window._brainNavJob){setSelectedJob(window._brainNavJob);window._brainNavJob=null}},[page]);
 
 
@@ -1881,13 +1885,13 @@ function MidwestAIOSInner() {
   const [onlineUsers, setOnlineUsers] = useState([]);
   const [realtimeStatus, setRealtimeStatus] = useState("off");
   useEffect(() => {
-    if (!appReady || !currentUser) return;
+    if (!appReady || !signedInUser) return;
     // Connect to Supabase Realtime
     db.connectRealtime();
     setRealtimeStatus("connected");
     // Track this user's presence
-    db.trackPresence(currentUser);
-    const presenceInterval = setInterval(() => db.trackPresence(currentUser), 30000);
+    db.trackPresence(signedInUser);   // the person really signed in, also while viewing as someone
+    const presenceInterval = setInterval(() => db.trackPresence(signedInUser), 30000);
 
 
     // Subscribe to table changes from OTHER users
@@ -1954,7 +1958,7 @@ function MidwestAIOSInner() {
 
 
     return () => { unsubs.forEach(fn => fn()); clearInterval(presenceInterval); db.disconnectRealtime(); setRealtimeStatus("off"); };
-  }, [appReady, currentUser?.id]);
+  }, [appReady, signedInUser?.id]);
 
 
   // (Sep 2026) The silent sync reads current state through this ref: its plan is computed
@@ -2550,6 +2554,17 @@ function MidwestAIOSInner() {
   // it passes through for everyone; Vendor 360 reads the unfiltered line-item
   // ledger (vendor spend across ALL jobs), so sales-role users are excluded.
   const _allowedPageIds = new Set([...navItems.map(i=>i.id),"customer360",...(userRole==="sales"?[]:["vendor360"])]);
+  // While viewing as someone, a page they cannot open falls back to their first page.
+  useEffect(()=>{if(viewAsUser&&!_allowedPageIds.has(page))setPage(navItems[0]?.id||"dashboard")},[viewAsUser,page]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // View as (Dec 3 2026): the server checks the master session and logs each start and stop.
+  const startViewAs = async (u) => {
+    const r = await db.viewAs(u.id, "start");
+    if (r && r.ok === true && r.user && typeof r.user.id === "string") {
+      if (viewAsUser && viewAsUser.id !== r.user.id) db.viewAs(viewAsUser.id, "stop");
+      setViewAsUser(r.user); saveViewAs(r.user); setSelectedJob(null); setPage("dashboard"); window.scrollTo(0, 0);
+    } else notify(r && (r.code === "master" || r.code === "signin") ? "Sign out and back in as master to use View as." : "Could not open that view. Try again.", "error");
+  };
+  const stopViewAs = () => { if (viewAsUser) db.viewAs(viewAsUser.id, "stop"); setViewAsUser(null); saveViewAs(null); setSelectedJob(null); setPage("dashboard"); window.scrollTo(0, 0); };
   const ctx = {jobs:visibleJobs,allJobs:jobs,setJobs,confirmJobId,jobNum,currentUser,userRole,userRepId,logout,lineItems,setLineItems,reps,setReps,vendors,customers,setCustomers,setVendors,selectedJob,setSelectedJob,showNewJob,setShowNewJob,notify,getJobItems,getJobFinancials,getItemStatus,getJobPOStatus,getJobInvStatus,_commissionFor,_bankTxnHash,updateLineItem,addLineItem,deleteLineItem,updateJob,addJob,deleteJob,updateRep,addRep,deleteRep,addCustomer,updateCustomer,deleteCustomer,addVendor,updateVendor,deleteVendor,forceDeleteVendor,forceDeleteLineItem,forceDeleteCustomer,forceDeleteRep,db,lineItemShipTos,setLineItemShipTo,setPage:p=>{const _tp=_allowedPageIds.has(p)?p:(navItems[0]?.id||"dashboard");setPage(_tp);setMobileMenuOpen(false);window.scrollTo(0,0);const mc=document.querySelector('.main-content');if(mc)mc.scrollTop=0},viewCustomer:id=>{setPage("customer360");window._viewCustId=id;window.scrollTo(0,0)},jobReportDate,brainQuery,setBrainQuery,customSops,setCustomSops,addSop,deleteSop,changeVendorCatalog,savePlannerVendorPolicy,brainLoading,setBrainLoading,brainHistory,setBrainHistory,triggerPrint,dbStatus,confirm,globalSearch,setGlobalSearch,dateFilter,setDateFilter,pendingCommPreview,setPendingCommPreview,pendingBrainFile,setPendingBrainFile,pendingBrainEmail,setPendingBrainEmail,focusSopId,setFocusSopId};
 
 
@@ -2676,7 +2691,8 @@ const sharedScreen = sharedQuote ? <ShareQuotePortal quoteData={sharedQuote} onA
           <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:8,marginBottom:8}}>
             {onlineUsers.length>0&&<div style={{display:"flex",alignItems:"center",gap:4,marginRight:4}}>{onlineUsers.slice(0,5).map((u,i)=><div key={u.user_id||i} title={u.name+" ("+u.role+")"} style={{width:24,height:24,borderRadius:"50%",border:"2px solid #000",marginLeft:i>0?-8:0,zIndex:5-i,display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,fontWeight:700,color:"#000",background:u.role==="admin"?"#2dd4bf":u.role==="office"?"#a78bfa":"#fbbf24",position:"relative"}}>{u.avatar?<img src={u.avatar} style={{width:20,height:20,borderRadius:"50%",objectFit:"cover"}}/>:(u.name||"?")[0]}<div style={{position:"absolute",bottom:-1,right:-1,width:8,height:8,borderRadius:"50%",background:"#34d399",border:"1.5px solid #000"}}/></div>)}{onlineUsers.length>5&&<span style={{fontSize:10,color:"#525252",marginLeft:4}}>+{onlineUsers.length-5}</span>}<span style={{fontSize:10,color:"#34d399",marginLeft:4}}>{onlineUsers.length} online</span></div>}
             {realtimeStatus==="connected"&&<div title="Real-time sync active" style={{width:6,height:6,borderRadius:"50%",background:"#34d399",boxShadow:"0 0 6px rgba(52,211,153,0.5)"}}/>}
-            <NetworkBell pilotState={networkPilot} page={page} setPage={ctx.setPage} screen={(navItems.find(n=>n.id===page)||{}).label||String(page||"").replace(/([a-z])([0-9A-Z])/g,"$1 $2").replace(/^./,c=>c.toUpperCase())}/><span style={{fontSize:12,color:"#a3a3a3"}}>{currentUser?.name}</span><Badge label={userRole} color={userRole==="admin"?"#2dd4bf":userRole==="office"?"#a78bfa":"#fbbf24"}/>{clerkEnabled&&clerkAuth.isSignedIn?<UserButton afterSignOutUrl="/" appearance={{elements:{avatarBox:{width:28,height:28}}}}/>:<button onClick={logout} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #222",background:"transparent",color:"#737373",fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}} onMouseEnter={e=>e.currentTarget.style.color="#f87171"} onMouseLeave={e=>e.currentTarget.style.color="#737373"}>Logout</button>}</div>
+            <ViewAsPicker signedInUser={signedInUser} viewing={viewAsUser} fetchUsers={()=>db.fetchUsers()} fetchLog={()=>db.viewAsLog()} onPick={startViewAs}/>{!currentUser?.viewedBy&&<NetworkBell pilotState={networkPilot} page={page} setPage={ctx.setPage} screen={(navItems.find(n=>n.id===page)||{}).label||String(page||"").replace(/([a-z])([0-9A-Z])/g,"$1 $2").replace(/^./,c=>c.toUpperCase())}/>}<span style={{fontSize:12,color:"#a3a3a3"}}>{currentUser?.name}</span><Badge label={userRole} color={userRole==="admin"?"#2dd4bf":userRole==="office"?"#a78bfa":"#fbbf24"}/>{clerkEnabled&&clerkAuth.isSignedIn?<UserButton afterSignOutUrl="/" appearance={{elements:{avatarBox:{width:28,height:28}}}}/>:<button onClick={logout} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #222",background:"transparent",color:"#737373",fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}} onMouseEnter={e=>e.currentTarget.style.color="#f87171"} onMouseLeave={e=>e.currentTarget.style.color="#737373"}>Logout</button>}</div>
+          <ViewAsBanner user={currentUser} onExit={stopViewAs}/>
           {page==="dashboard"&&<Dashboard {...ctx}/>}
           {page==="jobs"&&<JobsPage {...ctx}/>}
           {page==="directory"&&<DirectoryPage {...ctx}/>}
@@ -2697,7 +2713,7 @@ const sharedScreen = sharedQuote ? <ShareQuotePortal quoteData={sharedQuote} onA
 
 
           {page==="usermgmt"&&<UserMgmtPage {...ctx}/>}
-          {NETWORK_PAGES.map(p=>page===p.id&&<NetworkPage key={p.id} view={p.view} currentUser={currentUser} pilotState={networkPilot} setPilotState={setNetworkPilot} setPage={ctx.setPage}/>)}
+          {NETWORK_PAGES.map(p=>page===p.id&&(currentUser?.viewedBy?<ViewAsNetworkNote key={p.id} user={currentUser} onExit={stopViewAs}/>:<NetworkPage key={p.id} view={p.view} currentUser={signedInUser} pilotState={networkPilot} setPilotState={setNetworkPilot} setPage={ctx.setPage}/>))}
         </div>
       </div>
       <style>{`
