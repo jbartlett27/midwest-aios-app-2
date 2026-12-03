@@ -41,6 +41,8 @@ const MUTANTS=[
   ['DYFRENT issue 1488: a retry of the same draft is one message','api/enterprise-network.js',"update([s.id, screen, text, nonce].join('|'))","update([s.id, screen, text, nonce, Math.random()].join('|'))"],
   ['DYFRENT issue 1488: the page never says it is the person\'s own Claude','api/enterprise-network.js',"{ subject: s.id, name: s.name, kind, op: inner, payload }","{ subject: s.id, name: s.name, kind, op: inner, payload, app: 'connector' }"],
   ['DYFRENT issue 1488: a net call from the connector says it is the person\'s own Claude','api/enterprise-network.js',"kind, op, payload, app: 'connector' }","kind, op, payload, app: String(q.app || 'connector') }"],
+  ['Dec 3: the frame leaves room for the phone bottom menu','src/enterprise.jsx',"(wide ? FRAME_BOTTOM_WIDE : FRAME_BOTTOM_NARROW)","FRAME_BOTTOM_WIDE"],
+  ['Dec 3: the frame is sized to what is left below its top','src/enterprise.jsx',"Math.round(v - t - (wide","Math.round(v - (wide"]
 ];
 const read=(f)=>{const t=fs.readFileSync('../../'+f,'utf8');if(mutantIdx<0||MUTANTS[mutantIdx][1]!==f)return t;assert.ok(t.includes(MUTANTS[mutantIdx][2]),'mutation anchor missing: '+MUTANTS[mutantIdx][0]);return t.replace(MUTANTS[mutantIdx][2],MUTANTS[mutantIdx][3]);};
 const bundle=async(file,platform)=>{const r=await build({stdin:{contents:read(file),resolveDir:'../../'+file.split('/').slice(0,-1).join('/'),sourcefile:file,loader:file.endsWith('.jsx')?'jsx':'js'},bundle:true,write:false,format:'esm',platform,external:['react','react-dom','node:crypto'],jsx:'transform'});const out='./.enterprise-'+platform+'.mjs';fs.writeFileSync(out,r.outputFiles[0].text);try{return await import(out+'?'+Date.now())}finally{fs.rmSync(out)}};
@@ -455,5 +457,11 @@ assert.equal(document.getElementById('root').innerHTML,'','a person DYFRENT does
 await act(async()=>root6.unmount());
 assert.equal(E.BELL_EVERY_MS,120000,'the bell reads every two minutes while the page is visible');
 assert.equal(E.bellTotal({messages:1,agents:2,requests:3,intros:4,decide:5,work:6}),15,'the badge adds everything but work that fits');
+// Dec 3 2026 (J: "you can't scroll up and down fully"): the frame fills the screen below the top bar and above the bottom
+// menu, so nothing inside it is ever left under the menu or past the bottom of the page.
+assert.equal(E.frameHeight(844,120,false),844-120-90,'a phone keeps the floating bottom menu strip clear');
+assert.equal(E.frameHeight(1024,96,true),1024-96-24,'a desk fills the screen to its bottom margin');
+assert.equal(E.frameHeight(500,300,false),420,'never smaller than a usable page');
+assert.equal(E.frameHeight(800,-50,true),800-24,'a negative top counts as the top');
 console.error=origErr;
 console.log('PASS DYFRENT Network in Midwest: broker and tabs ('+(mutantIdx<0?'source':'mutant '+mutantIdx)+')');

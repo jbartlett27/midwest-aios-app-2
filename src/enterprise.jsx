@@ -82,6 +82,41 @@ export const GO_PAGE = Object.freeze({ profile: "netprofile", network: "network"
 export const PASS_LINK = /^https:\/\/www\.dyfrent\.app\/api\/book\?action=netpass&t=[A-Za-z0-9_-]{100,200}$/;
 export const openPass = (url, go) => { const u = String(url || ""); if (!PASS_LINK.test(u)) return false; (go || ((x) => window.location.assign(x)))(u); return true; };
 
+// Dec 3 2026 (J: "you can't scroll up and down fully"): the frame fills exactly the screen left below the top bar and
+// above the bottom menu, so the page around it does not scroll and everything inside it scrolls to the very end. On a
+// phone or a narrow iPad window the bottom menu floats over the page, so its strip (the page's own 90px) stays clear.
+export const FRAME_BOTTOM_NARROW = 90;
+export const FRAME_BOTTOM_WIDE = 24;
+export function frameHeight(viewport, top, wide) {
+  const v = Number(viewport) || 0, t = Math.max(0, Number(top) || 0);
+  return Math.max(420, Math.round(v - t - (wide ? FRAME_BOTTOM_WIDE : FRAME_BOTTOM_NARROW)));
+}
+function useFrameHeight(ref) {
+  const [h, setH] = useState(0);
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    let raf = 0;
+    const later = window.requestAnimationFrame ? (f) => window.requestAnimationFrame(f) : (f) => setTimeout(f, 16);
+    const stop = window.cancelAnimationFrame ? (id) => window.cancelAnimationFrame(id) : (id) => clearTimeout(id);
+    const fit = () => {
+      stop(raf);
+      raf = later(() => {
+        const f = ref.current; if (!f) return;
+        const vv = window.visualViewport;
+        const top = f.getBoundingClientRect().top + (window.scrollY || 0);
+        setH(frameHeight(vv ? vv.height : window.innerHeight, top, window.innerWidth > 768));
+      });
+    };
+    fit();
+    window.addEventListener("resize", fit);
+    if (window.visualViewport) window.visualViewport.addEventListener("resize", fit);
+    const ro = typeof ResizeObserver !== "undefined" && ref.current && ref.current.parentElement ? new ResizeObserver(fit) : null;
+    if (ro) ro.observe(document.body);
+    return () => { stop(raf); window.removeEventListener("resize", fit); if (window.visualViewport) window.visualViewport.removeEventListener("resize", fit); if (ro) ro.disconnect(); };
+  }, [ref]);
+  return h;
+}
+
 // The relay: answers the frame's hello and calls, only from that frame at the DYFRENT origin.
 function NetworkFrame({ view, onSignedOut, onGo, onPass }) {
   const ref = useRef(null);
@@ -104,9 +139,10 @@ function NetworkFrame({ view, onSignedOut, onGo, onPass }) {
     window.addEventListener("message", on);
     return () => window.removeEventListener("message", on);
   }, [onSignedOut, onGo, onPass, view]);
+  const height = useFrameHeight(ref);
   const src = NETWORK_APP + "/enterprise?host=" + encodeURIComponent(host) + "&view=" + encodeURIComponent(view);
   return <iframe ref={ref} key={view} src={src} title={"DYFRENT " + view} data-network-frame={view}
-    style={{ display: "block", width: "100%", height: "calc(100dvh - 120px)", minHeight: 520, border: "1px solid rgba(255,255,255,0.06)", borderRadius: 14, background: "#000" }}
+    style={{ display: "block", width: "100%", height: height ? height + "px" : "calc(100dvh - 120px)", minHeight: 420, border: "1px solid rgba(255,255,255,0.06)", borderRadius: 14, background: "#000" }}
     allow="clipboard-write" referrerPolicy="strict-origin-when-cross-origin" />;
 }
 
