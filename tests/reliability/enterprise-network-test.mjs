@@ -266,7 +266,7 @@ globalThis.fetch=async(url,init)=>{const b=JSON.parse(init.body);posts.push(b);
 const req=createRequire(import.meta.url);const React=req('react');const {createRoot}=req('react-dom/client');const {act}=React;
 const origErr=console.error;console.error=(...a)=>{if(/act\(|not wrapped/.test(String(a[0])))return;origErr(...a)};
 const E=await bundle('src/enterprise.jsx','browser');
-assert.deepEqual(E.NETWORK_PAGES.map(p=>p.label),['Profile','Network','Messages'],'three new tabs: Profile, Network, Messages');
+assert.deepEqual(E.NETWORK_PAGES.map(p=>p.label),['Profile','Network','Messages','My Claude'],'four tabs: Profile, Network, Messages, and My Claude (wake hooks, Dec 3 2026)');
 const root=createRoot(document.getElementById('root'));
 let pilot;const went=[];const passes=[];
 function Host({user,view}){const [st,setSt]=E.useNetworkPilot(user);pilot=st;return React.createElement(E.NetworkPage,{view,currentUser:user,pilotState:st,setPilotState:setSt,setPage:p=>went.push(p),onPass:u=>passes.push(u)});}
