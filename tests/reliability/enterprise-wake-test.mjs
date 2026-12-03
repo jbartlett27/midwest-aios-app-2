@@ -10,6 +10,8 @@ const MUTANTS=[
   ['DYFRENT\'s own answerer is never shown as her hook','src/enterprise_wake.jsx','obj(h).kind === "claude_routine" || obj(h).kind === "webhook")','obj(h).kind)'],
   ['the instructions name the Midwest AIOS connector only','src/enterprise_wake.jsx','Use only the Midwest AIOS connector.','Use the DYFRENT connector.'],
   ['every call goes through Midwest\'s server as the person','src/enterprise_wake.jsx','route: "net_team", body: { net: op,','route: "net_team", body: { as: "@j-claude", net: op,'],
+  ['Dec 3: the swirl stays inside the orb','src/mw_orb.jsx',".mw-orb-swirl { position: absolute; inset: 0; border-radius: 50%;",".mw-orb-swirl { position: absolute; inset: -30%;"],
+  ['Dec 3: the orb body clips to a circle','src/mw_orb.jsx',"clip-path: circle(50% at 50% 50%); ",""]
 ];
 const read=(f)=>{const t=fs.readFileSync('../../'+f,'utf8');if(mutantIdx<0||MUTANTS[mutantIdx][1]!==f)return t;assert.ok(t.includes(MUTANTS[mutantIdx][2]),'mutation anchor missing: '+MUTANTS[mutantIdx][0]);return t.replace(MUTANTS[mutantIdx][2],MUTANTS[mutantIdx][3]);};
 const bundle=async(file)=>{const r=await build({stdin:{contents:read(file),resolveDir:'../../src',sourcefile:file,loader:'jsx'},bundle:true,write:false,format:'esm',platform:'browser',external:['react','react-dom'],jsx:'transform'});const out='./.wake-browser.mjs';fs.writeFileSync(out,r.outputFiles[0].text);try{return await import(out+'?'+Date.now())}finally{fs.rmSync(out)}};
@@ -46,6 +48,11 @@ const O=await (async()=>{const r=await build({stdin:{contents:fs.readFileSync('.
 assert.deepEqual([O.MW_BLUE,O.MW_LIME],['#3fc8f4','#d4e25b'],'Midwest logo blue and lime');
 assert.deepEqual(O.nextLook(()=>0.1),{dx:0,dy:0,hold:1160,blink:true,double:true});assert.deepEqual(O.nextLook(()=>0.99),{dx:1,dy:1,hold:3474,blink:false,double:false});
 assert.equal(O.nextLook(()=>0.5).dx,-1,'and glances to each side');
+// Dec 3 2026 (J: "get rid of the square around it"): nothing inside the orb is square or larger than the orb itself
+{const src=read('src/mw_orb.jsx');const rule=(c)=>{const m=src.match(new RegExp('\\.'+c+' \\{([^}]*)\\}'));assert.ok(m,c+' rule');return m[1];};
+ const sw=rule('mw-orb-swirl'),bd=rule('mw-orb-body');
+ assert.match(sw,/inset: 0;/,'the swirl is the orb size, never larger');assert.match(sw,/border-radius: 50%/,'the swirl is round');
+ assert.match(bd,/clip-path: circle\(50%/,'the body clips to a circle');assert.match(bd,/isolation: isolate/,'the swirl blends only inside the orb');}
 // ── 2. The screen ──────────────────────────────────────────────────────────
 const req=createRequire(import.meta.url);const React=req('react');const {createRoot}=req('react-dom/client');const {act}=React;
 const origErr=console.error;console.error=(...a)=>{if(/act\(|not wrapped/.test(String(a[0])))return;origErr(...a)};

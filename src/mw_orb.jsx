@@ -5,16 +5,19 @@ import React, { useEffect, useRef, useState } from "react";
 
 export const MW_BLUE = "#3fc8f4";
 export const MW_LIME = "#d4e25b";
+// Dec 3 2026 (J: "get rid of the square around it"): Safari let the spinning swirl and its blend escape the round
+// clip, so a dark square showed behind the orb. The swirl is now itself a circle, and the body clips with clip-path
+// and its own blend layer, so nothing square can paint whatever the browser.
 const CSS = `
 @keyframes mwOrbBreathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.035); } }
 @keyframes mwOrbSpin { to { transform: rotate(360deg); } }
 @keyframes mwOrbGlow { 0%,100% { opacity: .55; } 50% { opacity: .9; } }
 .mw-orb { position: relative; flex: 0 0 auto; border-radius: 50%; }
 .mw-orb-glow { position: absolute; inset: -18%; border-radius: 50%; background: radial-gradient(circle, rgba(63,200,244,.35), rgba(212,226,91,.18) 45%, transparent 70%); filter: blur(6px); animation: mwOrbGlow 4.5s ease-in-out infinite; }
-.mw-orb-body { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; animation: mwOrbBreathe 5s ease-in-out infinite;
+.mw-orb-body { position: absolute; inset: 0; border-radius: 50%; overflow: hidden; clip-path: circle(50% at 50% 50%); -webkit-mask-image: -webkit-radial-gradient(white, black); isolation: isolate; animation: mwOrbBreathe 5s ease-in-out infinite;
   background: radial-gradient(circle at 32% 28%, rgba(255,255,255,.55), transparent 32%), radial-gradient(circle at 70% 78%, ${MW_LIME} 0%, transparent 58%), radial-gradient(circle at 25% 70%, ${MW_BLUE} 0%, transparent 62%), linear-gradient(135deg, ${MW_BLUE}, ${MW_LIME});
   box-shadow: inset -6px -8px 18px rgba(0,0,0,.28), inset 4px 6px 14px rgba(255,255,255,.25); }
-.mw-orb-swirl { position: absolute; inset: -30%; background: conic-gradient(from 0deg, transparent, rgba(255,255,255,.18), transparent 35%, rgba(63,200,244,.35), transparent 70%); animation: mwOrbSpin 9s linear infinite; mix-blend-mode: soft-light; }
+.mw-orb-swirl { position: absolute; inset: 0; border-radius: 50%; background: conic-gradient(from 0deg, transparent, rgba(255,255,255,.18), transparent 35%, rgba(63,200,244,.35), transparent 70%); animation: mwOrbSpin 9s linear infinite; mix-blend-mode: soft-light; }
 .mw-orb-face { position: absolute; left: 50%; top: 50%; display: flex; gap: 16%; width: 50%; justify-content: center; transform: translate(-50%, -50%); transition: transform .45s cubic-bezier(.3,.7,.2,1); }
 .mw-orb-eye { width: 30%; aspect-ratio: 1 / 1.35; background: #04121a; border-radius: 50% / 45%; transform-origin: 50% 55%; transition: transform .09s ease-in; box-shadow: 0 0 0 1px rgba(255,255,255,.08); position: relative; }
 .mw-orb-eye::after { content: ''; position: absolute; width: 34%; height: 26%; left: 22%; top: 18%; border-radius: 50%; background: rgba(255,255,255,.85); }
