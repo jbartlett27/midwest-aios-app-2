@@ -13,6 +13,7 @@ import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-rea
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, isSalesRep, isoDay, openLink, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
 import { PlannerBookingCard, PlannerLinkBar, PlannerVendorCard } from "./plannerSettings.jsx";
+import { openAttachment as openPlannerFile, kindOf as plannerFileKind, KIND_LABEL as PLANNER_FILE_KIND, sizeLabel as plannerFileSize } from "./planner/attachments.js";   // Furniture Planner customer files (floor plans, photos)
 import { vendorPurchaseHistory, vendorUsage } from "./vendorHistory.js";   // company purchase history with each vendor   // Furniture Planner booking (/plan)
 import { FinancialsPage, parseVendorBills, billStatus, billTotal, billPaidTotal, billBalance } from "./App3.jsx";
 // ===============================================================
@@ -5395,6 +5396,23 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     </div>
   </div>;
 }
+// The files a customer attached in the Furniture Planner (midwestaios.com/plan): floor plans, room photos, drawings.
+// They live in the private planner-attachments bucket; each opens by its exact path from this card.
+function PlannerFiles({prospect,notify}){
+  const files=(Array.isArray(prospect&&prospect.planRequests)?prospect.planRequests:[]).flatMap(q=>(Array.isArray(q&&q.attachments)?q.attachments:[]).map(f=>({...f,at:q.at})));
+  const seen=new Set();const list=files.filter(f=>f&&f.path&&!seen.has(f.path)&&seen.add(f.path));
+  if(!list.length)return null;
+  return <div style={{marginTop:14}} data-planner-files={list.length}>
+    <div style={{fontSize:12,color:'#525252',fontFamily:"'JetBrains Mono',monospace",textTransform:'uppercase',letterSpacing:1,marginBottom:6}}>PLANNER FILES ({list.length})</div>
+    <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{list.map(f=>
+      <button key={f.path} type="button" onClick={async()=>{if(!(await openPlannerFile(f)))notify('Could not open '+f.name+'. Try again.')}} title={'Open '+f.name}
+        style={{display:'flex',alignItems:'center',gap:10,maxWidth:320,padding:'8px 12px',borderRadius:8,background:'#0f0f0f',border:'1px solid #262626',color:'#f0f0f0',cursor:'pointer',textAlign:'left'}}
+        onMouseEnter={e=>{e.currentTarget.style.borderColor='#2dd4bf'}} onMouseLeave={e=>{e.currentTarget.style.borderColor='#262626'}}>
+        <span style={{flex:'0 0 auto',fontSize:10,fontWeight:700,color:'#2dd4bf',border:'1px solid #2dd4bf30',background:'#2dd4bf10',borderRadius:5,padding:'3px 6px',fontFamily:"'JetBrains Mono',monospace",letterSpacing:0.5}}>{(PLANNER_FILE_KIND[plannerFileKind(f.type)]||'File').toUpperCase()}</span>
+        <span style={{minWidth:0}}><span style={{display:'block',fontSize:12.5,fontWeight:600,whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{f.name}</span><span style={{display:'block',fontSize:11,color:'#737373',fontFamily:"'JetBrains Mono',monospace"}}>{plannerFileSize(f.size)}{f.at?' >> '+String(f.at).slice(0,10):''}</span></span>
+      </button>)}</div>
+  </div>;
+}
 function ProspectsPage({reps,customSops,addSop,deleteSop,notify,currentUser,userRepId,setPage,setFocusSopId}){
   const [search,setSearch]=useState('');
   const [statusFilter,setStatusFilter]=useState('all');
@@ -5790,7 +5808,8 @@ function ProspectsPage({reps,customSops,addSop,deleteSop,notify,currentUser,user
                 {(p.revenue||p.funding)&&<div style={{marginTop:8,fontSize:12,color:'#737373',fontFamily:"'JetBrains Mono',monospace"}}>{p.revenue?'Revenue: '+p.revenue:''}{p.revenue&&p.funding?' | ':''}{p.funding?'Funding: '+p.funding:''}</div>}
                 {p.notes&&<div style={{marginTop:6,fontSize:12,color:'#737373',fontStyle:'italic'}}>{p.notes}</div>}
               </div>
-            </div></>}
+            </div>
+            <PlannerFiles prospect={p} notify={notify}/></>}
             <LinkedItemsPanel kind="prospect" id={p.id} name={p.company||p.name||p.id} customSops={customSops} addSop={addSop} deleteSop={deleteSop} notify={notify} setPage={setPage} setFocusSopId={setFocusSopId} style={{marginTop:14,background:'#0a0a0a'}}/>
           </td></tr>}
           </React.Fragment>;

@@ -21,6 +21,7 @@ import { PLANNER_VENDOR_POLICY_ID, includesPlannerWords, parseVendorPolicy, plan
 import { catalogRecords, loadCatalog, searchCatalog, getProduct } from '../src/vendorCatalog.js';
 import { publicCatalogs, publicProduct, cleanPlanItem } from '../src/planCatalog.js';
 import { findDuplicateProspect, normProspectEmail } from '../src/prospectKeys.js';
+import { cleanAttachments, downloadUrl, authHeaders, kindOf, KIND_LABEL, sizeLabel } from '../src/planner/attachments.js';
 
 const SB = 'https://kogjthgceejpzxnekprr.supabase.co';
 const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo';
@@ -57,6 +58,12 @@ export function makeDb(fetcher = fetch) {
       const r = await fetcher(SB + '/storage/v1/object/vendor-invoices/' + path, { method: 'POST', headers: { ...H, 'Content-Type': 'application/pdf', 'x-upsert': 'false' }, body: bytes, signal: AbortSignal.timeout(20000) });
       if (!r.ok) throw new Error('upload ' + r.status);
       return SB + '/storage/v1/object/public/vendor-invoices/' + path;
+    },
+    // One planner attachment's bytes, by its exact path (the only read the public key has on that bucket).
+    attachment: async (path) => {
+      const r = await fetcher(downloadUrl(path), { headers: H, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error('attachment ' + r.status);
+      return Buffer.from(await r.arrayBuffer());
     },
   };
 }
@@ -118,6 +125,7 @@ export function findProduct(cats, catalogId, code) {
 // Every plan line is checked against the catalogues: a code that is not in the named catalogue never reaches the plan.
 // Plans run from one chair to a whole district: up to 250 lines, quantities up to 100,000.
 export const PLAN_LINES = 250;
+export const ATTACH_MODEL_FILES = 4;   // files the model reads in one message
 // Older public clients submitted catalogue labels. Accept only an unambiguous match in eligible catalogues.
 function legacyCatalogId(cats, item) {
   const hits = cats.filter(({ rec, cat }) => {
@@ -163,6 +171,7 @@ HOW TO WORK
 - In your first reply, ask in one short friendly message for the missing essentials among: school or organization, age group or grade, room dimensions, timeline, and city and state. At most 3 questions at a time. Never wait for the answers to build the plan: build with stated assumptions, then ask.
 - After saving, say briefly what you added (for example "I added 28 desks, 28 chairs and a teacher desk to your plan.") and invite changes.
 - Use list_vendors for brands available in the Furniture Planner. Use search_products for the type of item you need, and pass the grade, age and room for that particular area in context. Give the broad product category separately, such as Seating or Storage. Do not repeat the entire project in the query. A preferred match is a suggestion from Midwest. Choose it among equally suitable products, with size and age suitability first.
+- ATTACHMENTS: the customer can attach files with the + button (floor plans, photos of the room, drawings, documents). When a file is in the message, look at it closely: read room names, dimensions, counts and notes from a floor plan or drawing, describe what you see in one or two sentences, save the facts it shows (dimensions, rooms, headcount) in update_plan's project, and use it to plan. Never claim to read a file you were only told about (shown as [Attached: ...] without the file itself); say a Midwest specialist will review it with the request. Attached files travel with "Request a priced quote" automatically.
 - Recommend products and vendors only from the current tool results. If the requested brand or model is unavailable here, offer eligible alternatives. Use get_product to confirm a model code you are unsure of. Use catalog_id and code exactly as the tools returned them, and give each line a quantity and a short note.
 
 NEVER
@@ -195,7 +204,7 @@ async function claude(env, body, fetcher) {
 
 // What one model call cost, in cents, from the tokens it reports (rates per million tokens; conservative).
 export const RATES = { input: 3, output: 15 };
-export const costCents = (usage) => (((Number(usage && usage.input_tokens) || 0) + (Number(usage && usage.cache_creation_input_tokens) || 0)) * RATES.input + (Number(usage && usage.output_tokens) || 0) * RATES.output) / 10000;
+export const costCents = (usage) => (((Number(usage && usage.input_tokens) || 0) + (Number(usage && usage.cache_creation_input_tokens) || 0) + (Number(usage && usage.cache_read_input_tokens) || 0) / 10) * RATES.input + (Number(usage && usage.output_tokens) || 0) * RATES.output) / 10000;
 export const DEFAULT_DAILY_LIMIT = 10;   // dollars, until an admin sets one
 export function dailyLimitCents(settings) { const d = Number(settings && settings.dailyLimit); return Math.round((Number.isFinite(d) && d >= 0 ? Math.min(d, 1000) : DEFAULT_DAILY_LIMIT) * 100); }
 
@@ -237,7 +246,12 @@ export async function runChat({ env, db, fetcher = fetch, messages, plan, model,
   };
   const convo = (Array.isArray(messages) ? messages : []).slice(-24)
     .filter(m => m?.role !== 'assistant' || !mentionsBlocked(m.text))
-    .map((m) => ({ role: m && m.role === 'assistant' ? 'assistant' : 'user', content: str(m && m.text, 4000) || '...' }));
+    .map((m) => {
+      const role = m && m.role === 'assistant' ? 'assistant' : 'user';
+      const files = role === 'user' ? cleanAttachments(m.files).slice(0, 6) : [];
+      const note = files.length ? '\n\n[Attached: ' + files.map((f) => f.name + ' (' + KIND_LABEL[kindOf(f.type)] + ', ' + sizeLabel(f.size) + ')').join('; ') + ']' : '';
+      return { role, content: ((str(m && m.text, 4000) || (files.length ? '' : '...')) + note).trim(), files };
+    });
   while (convo.length && convo[0].role !== 'user') convo.shift();
   if (!convo.length) throw Object.assign(new Error('empty'), { status: 400 });
   const current = validatePlan(cats, plan || {});
@@ -246,7 +260,25 @@ export async function runChat({ env, db, fetcher = fetch, messages, plan, model,
   const shown = new Map();
   let unknown = current.unknown;
   const context = [current.project.room, current.project.age_group, convo.at(-1)?.content].filter(Boolean).join(' ');
-  const msgs = convo.slice();
+  // The newest message's files themselves (images and PDFs the model can read), so the planner can see a floor plan.
+  // Earlier files stay as their [Attached: ...] note. The last block is cached, so the tool rounds re-read it cheaply.
+  const last = convo.at(-1);
+  if (last && last.files && last.files.length && db.attachment) {
+    const blocks = [];
+    for (const f of last.files) {
+      if (blocks.length >= ATTACH_MODEL_FILES) break;
+      const kind = kindOf(f.type);
+      const fits = (kind === 'image' && f.type !== 'image/heic' && f.type !== 'image/heif' && f.size <= 5 * 1024 * 1024) || (kind === 'pdf' && f.size <= 20 * 1024 * 1024);
+      if (!fits) continue;
+      const bytes = await db.attachment(f.path).catch(() => null);
+      if (!bytes || !bytes.length) continue;
+      blocks.push(kind === 'pdf'
+        ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: bytes.toString('base64') }, title: f.name.slice(0, 200) }
+        : { type: 'image', source: { type: 'base64', media_type: f.type, data: bytes.toString('base64') } });
+    }
+    if (blocks.length) { blocks[blocks.length - 1].cache_control = { type: 'ephemeral' }; last.content = [...blocks, { type: 'text', text: last.content || 'Here is my file.' }]; }
+  }
+  const msgs = convo.map(({ role, content }) => ({ role, content: content || '...' }));
   for (let round = 0; round < 10; round++) {
     const out = await claude(env, { model: model || 'claude-sonnet-5', max_tokens: 8000, system: sys, tools: TOOLS, messages: msgs }, fetcher);
     if (db.spendAdd) await db.spendAdd(costCents(out.usage)).catch(() => 0);
@@ -353,6 +385,7 @@ export async function saveRequest({ db, body, settings = {}, fetcher = fetch, no
     throw Object.assign(new Error('Some products are no longer available in the Furniture Planner. Review your plan, then send it again.'), { status: 400 });
   }
   const { project, assumptions } = plan;
+  const attachments = cleanAttachments(body.plan?.files);
   const items = plan.items.map(({ area = '', vendor, code, name, qty, note, catalog, page }) => ({ area, vendor, code, name, qty, note, catalog, page: Number(page) || null }));
   const date = now();
   let pdfUrl = '';
@@ -360,11 +393,11 @@ export async function saveRequest({ db, body, settings = {}, fetcher = fetch, no
     const { buildPlanPdf } = await import('../src/planner/planPdf.js');
     const logoBytes = await readFile(join(process.cwd(), 'public', 'mw-logo.png')).catch(() => null);
     const refId = typeof body.refId === 'string' && /^MW-[A-Z0-9]{8}$/.test(body.refId) ? body.refId : 'MW-' + requestId.slice(0, 8).toUpperCase();
-    pdfUrl = await db.uploadPdf(Buffer.from(await buildPlanPdf({ plan, contact, refId, logoBytes, date })));
+    pdfUrl = await db.uploadPdf(Buffer.from(await buildPlanPdf({ plan, contact, refId, logoBytes, date, files: attachments })));
   }
   const at = date.toISOString();
-  const request = { id: requestId, at, project, items, assumptions, pdfUrl, campaign, ...(chosen ? { preferredRep: repId } : {}), ...(bestTime ? { bestTime } : {}) };
-  const summary = 'Furniture Planner request ' + at.slice(0, 10) + ': ' + (project.room || 'space') + (project.headcount ? ', ' + project.headcount + ' people' : '') + '. ' + items.map((i) => i.qty + ' x ' + i.vendor + ' ' + i.code + (i.name ? ' (' + i.name + ')' : '')).join('; ') + (pdfUrl ? '. Plan PDF: ' + pdfUrl : '') + (chosen ? '. Asked to talk with ' + (repName(settings, repId) || repId) : '') + (bestTime ? '. Best time to reach them: ' + bestTime : '');
+  const request = { id: requestId, at, project, items, assumptions, pdfUrl, ...(attachments.length ? { attachments } : {}), campaign, ...(chosen ? { preferredRep: repId } : {}), ...(bestTime ? { bestTime } : {}) };
+  const summary = 'Furniture Planner request ' + at.slice(0, 10) + ': ' + (project.room || 'space') + (project.headcount ? ', ' + project.headcount + ' people' : '') + '. ' + items.map((i) => i.qty + ' x ' + i.vendor + ' ' + i.code + (i.name ? ' (' + i.name + ')' : '')).join('; ') + (pdfUrl ? '. Plan PDF: ' + pdfUrl : '') + (attachments.length ? '. Customer files (open them under Planner files on this card): ' + attachments.map((f) => f.name).join(', ') : '') + (chosen ? '. Asked to talk with ' + (repName(settings, repId) || repId) : '') + (bestTime ? '. Best time to reach them: ' + bestTime : '');
   const dup = findDuplicateProspect(all, contact);
   if (dup) {
     const next = { ...dup }; delete next.id;

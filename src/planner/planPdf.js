@@ -24,7 +24,7 @@ function wrap(text, font, size, width) {
   return out.length ? out : [''];
 }
 
-export async function buildPlanPdf({ plan, contact, logoBytes, refId, date = new Date() }) {
+export async function buildPlanPdf({ plan, contact, logoBytes, refId, date = new Date(), files = [] }) {
   const doc = await PDFDocument.create();
   doc.setTitle('Midwest Planning Quote ' + refId); doc.setAuthor('Midwest Educational Furnishings'); doc.setSubject('Planning quote (not a priced offer)');
   const reg = await doc.embedFont(StandardFonts.Helvetica), bold = await doc.embedFont(StandardFonts.HelveticaBold);
@@ -90,6 +90,9 @@ export async function buildPlanPdf({ plan, contact, logoBytes, refId, date = new
   });
   const assumptions = Array.isArray(plan.assumptions) ? plan.assumptions : [];
   if (assumptions.length) { section('Assumptions'); assumptions.forEach((a) => text('-  ' + a, { size: 9.5, gap: 4 })); }
+  // The customer's own files (floor plans, photos, drawings): listed by name; Midwest opens them from the request.
+  const attached = (Array.isArray(files) ? files : []).filter((f) => f && f.name);
+  if (attached.length) { section('Files attached (' + attached.length + ')'); attached.forEach((f) => text('-  ' + f.name, { size: 9.5, gap: 4 })); }
   section('Next steps');
   ['Review the products and quantities. Change anything in the planner and download again.', 'Press "Request a priced quote" in the planner, or reply to Midwest with this plan.', 'A Midwest specialist confirms pricing, finishes, availability, lead times, delivery and installation.'].forEach((s, i) => text((i + 1) + '.  ' + s, { size: 9.5, gap: 5 }));
   y -= 8; text('Product details come from the manufacturers\' catalogues as loaded by Midwest. Anything marked unconfirmed, and any detail not listed here, is confirmed by a Midwest specialist.', { size: 8, color: SOFT });
