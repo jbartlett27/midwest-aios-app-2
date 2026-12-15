@@ -14,6 +14,10 @@ const MUTANTS = [
   ['unknown types are refused', 'src/planner/attachments.js', "return TYPES.includes(t) ? t : '';", "return t || 'application/octet-stream';"],
   ['the model reads the newest file', 'api/plan.js', "if (blocks.length) { blocks[blocks.length - 1].cache_control", "if (false) { blocks[blocks.length - 1].cache_control"],
   ['earlier files are named for the model', 'api/plan.js', "const note = files.length ? '\\n\\n[Attached: '", "const note = false ? '\\n\\n[Attached: '"],
+  ['photos are measured on real bytes', 'api/plan.js', "(real.startsWith('image/') && bytes.length <= ATTACH_IMAGE_BYTES)", "real.startsWith('image/')"],
+  ['photos are typed by their bytes', 'api/plan.js', "media_type: real, data", "media_type: f.type, data"],
+  ['a refused file falls back to its name', 'api/plan.js', "try { out = await ask(); } catch (e) {", "try { out = await ask(); } finally {"],
+  ['cache writes cost a quarter more', 'api/plan.js', "* 1.25", ""],
   ['the request keeps its files', 'api/plan.js', "...(attachments.length ? { attachments } : {}), campaign,", "campaign,"],
   ['staff read the file names on the card', 'api/plan.js', "(attachments.length ? '. Customer files", "(false ? '. Customer files"],
   ['the PDF lists the files', 'src/planner/planPdf.js', "if (attached.length) { section(", "if (false) { section("],
@@ -72,7 +76,7 @@ const db = {
   settings: async () => ({ booking: { defaultRep: 'S001', reps: { S001: { url: '' } } } }), spendToday: async () => 0, spendAdd: async () => 0,
   saveProspect: async (id, data) => { saved = saved.filter((p) => p.id !== id); saved.push({ id, data }); },
   uploadPdf: async () => 'https://x/plan.pdf',
-  attachment: async (p) => { asked.push(p); return Buffer.from('FILE:' + p); },
+  attachment: async (p) => { asked.push(p); return Buffer.from((p.endsWith('.pdf') ? '%PDF-1.7 ' : '\x89PNG\r\n\x1a\n ') + 'FILE:' + p, 'latin1'); },
 };
 const fetcher = async (url) => { if (url === 'https://x/acme.json') return { ok: true, json: async () => CAT }; throw new Error('unexpected ' + url); };
 let body = null;
@@ -89,12 +93,32 @@ assert.deepEqual(asked, [path, p2], 'only the newest message\'s readable files a
 const lastMsg = body.messages.at(-1).content;
 assert.ok(Array.isArray(lastMsg), 'the newest message carries the files themselves');
 assert.deepEqual(lastMsg.map((c) => c.type), ['document', 'image', 'text'], 'a PDF goes as a document, a photo as an image, then the words');
-assert.equal(Buffer.from(lastMsg[0].source.data, 'base64').toString(), 'FILE:' + path, 'the model reads the real bytes');
+assert.equal(Buffer.from(lastMsg[0].source.data, 'base64').toString(), '%PDF-1.7 FILE:' + path, 'the model reads the real bytes');
 assert.deepEqual(lastMsg[1].cache_control, { type: 'ephemeral' }, 'the files are cached for the tool rounds that follow');
 assert.match(lastMsg[2].text, /\[Attached: My Floor Plan\.pdf \(PDF, 1 KB\); photo\.png \(Image, 1 KB\); IMG_1\.heic \(Image, 1 KB\)\]/, 'every file is named, including the ones the model cannot open');
 assert.match(body.messages[0].content, /^Here is last year\n\n\[Attached: old-plan\.pdf \(PDF, 9 KB\)\]$/, 'an earlier file is named, not re-sent');
 assert.ok(/ATTACHMENTS: the customer can attach files with the \+ button/.test(body.system) && /Never claim to read a file you were only told about/.test(body.system), 'the planner reads floor plans and never pretends to read a file it was not given');
 assert.equal(P.costCents({ input_tokens: 0, cache_read_input_tokens: 1000000, output_tokens: 0 }), 30, 'cached file reads count toward the daily limit');
+assert.equal(P.costCents({ input_tokens: 0, cache_creation_input_tokens: 1000000, output_tokens: 0 }), 375, 'writing a file to the cache costs a quarter more and is counted that way');
+
+// ---- 2b. Real photos and PDFs: measured on the bytes downloaded, typed by their bytes, and a refusal never costs the answer ----
+const big = 'planner/2026-12-15/' + 'e'.repeat(32) + '/big.jpg';
+const misnamed = 'planner/2026-12-15/' + 'f'.repeat(32) + '/room.png';
+const junk = 'planner/2026-12-15/' + 'a'.repeat(32) + '/fake.pdf';
+const bytesFor = { [big]: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(P.ATTACH_IMAGE_BYTES)]), [misnamed]: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000)]), [junk]: Buffer.from('<html>not a pdf</html>') };
+const db2 = { ...db, attachment: async (p) => bytesFor[p] };
+const calls = [];
+const flaky = async (url, init) => { if (url === 'https://x/acme.json') return fetcher(url); const b = JSON.parse(init.body); calls.push(b); if (calls.length === 1 && Array.isArray(b.messages.at(-1).content)) return { ok: false, status: 400, json: async () => ({}) }; return { ok: true, json: async () => ({ stop_reason: 'end_turn', usage: { input_tokens: 10, output_tokens: 5 }, content: [{ type: 'text', text: 'I could not open that file, but tell me the room size.' }] }) }; };
+const out2 = await P.runChat({ env: { ANTHROPIC_API_KEY: 'k' }, db: db2, fetcher: flaky, plan: {}, messages: [
+  { role: 'user', text: 'Our room', files: [{ path: big, name: 'big.jpg', type: 'image/jpeg', size: 1000 }, { path: misnamed, name: 'room.png', type: 'image/png', size: 2004 }, { path: junk, name: 'fake.pdf', type: 'application/pdf', size: 22 }] },
+] });
+const sent = calls[0].messages.at(-1).content;
+assert.deepEqual(sent.map((c) => c.type), ['image', 'text'], 'a photo too big for the model (whatever size the browser claimed) and a file that is not really a PDF are named, not sent');
+assert.equal(sent[0].source.media_type, 'image/jpeg', 'a JPEG saved as .png goes to the model as the JPEG it is');
+assert.equal(calls.length, 2, 'when the model refuses the file, the planner asks once more');
+assert.match(calls[1].messages.at(-1).content, /^Our room\n\n\[Attached: /, 'the second try carries the words and the file names only');
+assert.equal(out2.reply, 'I could not open that file, but tell me the room size.', 'the customer still gets an answer');
+assert.equal(P.sniffType(Buffer.from('RIFF\0\0\0\0WEBPVP8 ', 'latin1')), 'image/webp', 'a WebP photo is known by its bytes');
 
 const plan = { project: { room: 'Library' }, items: [{ catalog_id: 'VCAT-1', code: 'FD-2030', qty: 10 }], assumptions: [], files: [{ path, name: 'My Floor Plan.pdf', type: 'application/pdf', size: 1200, thumb: 'data:image/jpeg;base64,AAAA' }, { path: '../../x', name: 'bad' }] };
 const req = await P.saveRequest({ db, fetcher, body: { requestId: 'aaaaaaaa-1111-2222-3333-444444444444', contact: { name: 'Sam Ortiz', email: 'sam@oak.test', company: 'Oak Middle School' }, plan } });

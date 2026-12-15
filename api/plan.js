@@ -126,6 +126,21 @@ export function findProduct(cats, catalogId, code) {
 // Plans run from one chair to a whole district: up to 250 lines, quantities up to 100,000.
 export const PLAN_LINES = 250;
 export const ATTACH_MODEL_FILES = 4;   // files the model reads in one message
+// What the model accepts, measured on the bytes actually downloaded (never the size the browser reported):
+// an image's base64 must stay under 5 MB, a request under 32 MB, so a photo is read up to 3.75 MB and all files together up to 15 MB.
+export const ATTACH_IMAGE_BYTES = 3750000;
+export const ATTACH_PDF_BYTES = 10 * 1024 * 1024;
+export const ATTACH_TOTAL_BYTES = 15 * 1024 * 1024;
+// The real type of a file, from its first bytes; a JPEG saved as .png is still a JPEG to the model.
+export function sniffType(b) {
+  if (!b || b.length < 12) return '';
+  if (b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46) return 'application/pdf';
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
+  if (b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP') return 'image/webp';
+  return '';
+}
 // Older public clients submitted catalogue labels. Accept only an unambiguous match in eligible catalogues.
 function legacyCatalogId(cats, item) {
   const hits = cats.filter(({ rec, cat }) => {
@@ -204,7 +219,7 @@ async function claude(env, body, fetcher) {
 
 // What one model call cost, in cents, from the tokens it reports (rates per million tokens; conservative).
 export const RATES = { input: 3, output: 15 };
-export const costCents = (usage) => (((Number(usage && usage.input_tokens) || 0) + (Number(usage && usage.cache_creation_input_tokens) || 0) + (Number(usage && usage.cache_read_input_tokens) || 0) / 10) * RATES.input + (Number(usage && usage.output_tokens) || 0) * RATES.output) / 10000;
+export const costCents = (usage) => (((Number(usage && usage.input_tokens) || 0) + (Number(usage && usage.cache_creation_input_tokens) || 0) * 1.25 + (Number(usage && usage.cache_read_input_tokens) || 0) / 10) * RATES.input + (Number(usage && usage.output_tokens) || 0) * RATES.output) / 10000;
 export const DEFAULT_DAILY_LIMIT = 10;   // dollars, until an admin sets one
 export function dailyLimitCents(settings) { const d = Number(settings && settings.dailyLimit); return Math.round((Number.isFinite(d) && d >= 0 ? Math.min(d, 1000) : DEFAULT_DAILY_LIMIT) * 100); }
 
@@ -265,22 +280,32 @@ export async function runChat({ env, db, fetcher = fetch, messages, plan, model,
   const last = convo.at(-1);
   if (last && last.files && last.files.length && db.attachment) {
     const blocks = [];
+    let total = 0;
     for (const f of last.files) {
       if (blocks.length >= ATTACH_MODEL_FILES) break;
       const kind = kindOf(f.type);
-      const fits = (kind === 'image' && f.type !== 'image/heic' && f.type !== 'image/heif' && f.size <= 5 * 1024 * 1024) || (kind === 'pdf' && f.size <= 20 * 1024 * 1024);
+      const fits = (kind === 'image' && f.type !== 'image/heic' && f.type !== 'image/heif' && f.size <= ATTACH_IMAGE_BYTES) || (kind === 'pdf' && f.size <= ATTACH_PDF_BYTES);
       if (!fits) continue;
       const bytes = await db.attachment(f.path).catch(() => null);
       if (!bytes || !bytes.length) continue;
-      blocks.push(kind === 'pdf'
+      const real = sniffType(bytes);
+      const ok = real === 'application/pdf' ? bytes.length <= ATTACH_PDF_BYTES : (real.startsWith('image/') && bytes.length <= ATTACH_IMAGE_BYTES);
+      if (!ok || total + bytes.length > ATTACH_TOTAL_BYTES) continue;
+      total += bytes.length;
+      blocks.push(real === 'application/pdf'
         ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: bytes.toString('base64') }, title: f.name.slice(0, 200) }
-        : { type: 'image', source: { type: 'base64', media_type: f.type, data: bytes.toString('base64') } });
+        : { type: 'image', source: { type: 'base64', media_type: real, data: bytes.toString('base64') } });
     }
-    if (blocks.length) { blocks[blocks.length - 1].cache_control = { type: 'ephemeral' }; last.content = [...blocks, { type: 'text', text: last.content || 'Here is my file.' }]; }
+    if (blocks.length) { blocks[blocks.length - 1].cache_control = { type: 'ephemeral' }; last.textOnly = last.content; last.content = [...blocks, { type: 'text', text: last.content || 'Here is my file.' }]; }
   }
   const msgs = convo.map(({ role, content }) => ({ role, content: content || '...' }));
   for (let round = 0; round < 10; round++) {
-    const out = await claude(env, { model: model || 'claude-sonnet-5', max_tokens: 8000, system: sys, tools: TOOLS, messages: msgs }, fetcher);
+    const ask = () => claude(env, { model: model || 'claude-sonnet-5', max_tokens: 8000, system: sys, tools: TOOLS, messages: msgs }, fetcher);
+    let out;
+    // A file the model refuses (too many pages, a damaged PDF) must not cost the customer the answer: ask again with the file named only.
+    if (round === 0 && last && last.textOnly !== undefined) {
+      try { out = await ask(); } catch (e) { msgs[msgs.length - 1] = { role: 'user', content: last.textOnly || '...' }; out = await ask(); }
+    } else out = await ask();
     if (db.spendAdd) await db.spendAdd(costCents(out.usage)).catch(() => 0);
     const uses = (out.content || []).filter((c) => c.type === 'tool_use');
     if (!uses.length || out.stop_reason !== 'tool_use') {

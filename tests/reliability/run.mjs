@@ -11,7 +11,7 @@ run(['view-as-test.mjs']);for(let i=0;i<9;i++)run(['view-as-test.mjs','--mutant'
 run(['enterprise-wake-test.mjs']);for(let i=0;i<9;i++)run(['enterprise-wake-test.mjs','--mutant',String(i)],{fail:true});
 run(['vendor-history-test.mjs']);for(let i=0;i<6;i++)run(['vendor-history-test.mjs','--mutant',String(i)],{fail:true});
 run(['planner-test.mjs']);for(let i=0;i<45;i++)run(['planner-test.mjs','--mutant',String(i)],{fail:true});
-run(['planner-attachments-test.mjs']);for(let i=0;i<12;i++)run(['planner-attachments-test.mjs','--mutant',String(i)],{fail:true});
+run(['planner-attachments-test.mjs']);for(let i=0;i<16;i++)run(['planner-attachments-test.mjs','--mutant',String(i)],{fail:true});
 run(['planner-vendor-ui-test.mjs']);run(['planner-vendor-ui-test.mjs','--mutant'],{fail:true});
 run(['planner-vendor-research-test.mjs']);for(let i=0;i<5;i++)run(['planner-vendor-research-test.mjs','--mutant',String(i)],{fail:true});
 run(['catalog-lifecycle-test.mjs']);run(['catalog-controls-ui-test.mjs']);run(['catalog-brain-controls-test.mjs']);
