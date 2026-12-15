@@ -2,6 +2,7 @@
 // scoped assistant over Midwest's vendor catalogues, reviews a planning quote, downloads it as a PDF and can ask for a
 // priced quote. Everything it sends goes to /api/plan, which holds the rules (no prices, no internal data).
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { ACCEPT, MAX_FILES, rejectReason, uploadAttachment, thumbnail, openAttachment, kindOf, KIND_LABEL, sizeLabel } from './attachments.js';
 
 const API = '/api/plan';
 const STORE = 'mw_plan_v1';
@@ -19,7 +20,10 @@ const post = async (op, body) => {
   } catch (e) { return { ok: false, error: 'No connection just now. Please try again.' }; }
 };
 const planLine = (i) => ({ catalog_id: i.catalogId, code: i.code, qty: i.qty, note: i.note, area: i.area || '' });
-const planPayload = (plan) => ({ project: plan.project, assumptions: plan.assumptions, items: plan.items.map(planLine) });
+// A file as it leaves the device: where it is stored and what it is (never the preview kept on this device).
+const fileLine = (f) => ({ path: f.path, name: f.name, type: f.type, size: f.size });
+const planPayload = (plan) => ({ project: plan.project, assumptions: plan.assumptions, items: plan.items.map(planLine), files: (plan.files || []).map(fileLine) });
+const addFiles = (have, more) => { const seen = new Set((have || []).map((f) => f.path)); return [...(have || []), ...more.filter((f) => f.path && !seen.has(f.path))].slice(0, MAX_FILES); };
 // Campaign attribution: kept from the first landing in this browser session.
 function campaignNow() {
   let c = {}; try { c = JSON.parse(sessionStorage.getItem('mw_plan_campaign') || '{}'); } catch (e) { }
@@ -80,7 +84,8 @@ const CSS = `
 .mwp .tabs{display:none}
 .mwp .msgs{flex:1;overflow-y:auto;padding:24px clamp(16px,3vw,32px);display:flex;flex-direction:column;gap:18px;overscroll-behavior:contain}
 .mwp .m{max-width:min(620px,88%);font-size:15.5px}
-.mwp .m.u{align-self:flex-end;background:var(--btn);color:var(--btnInk);padding:11px 16px;border-radius:20px 20px 6px 20px;white-space:pre-wrap;overflow-wrap:anywhere}
+.mwp .m.u{align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end}
+.mwp .m.u .ubub{background:var(--btn);color:var(--btnInk);padding:11px 16px;border-radius:20px 20px 6px 20px;white-space:pre-wrap;overflow-wrap:anywhere}
 .mwp .m.a{align-self:flex-start;color:var(--ink)}
 .mwp .m.a p{margin:0 0 8px}.mwp .m.a p:last-child{margin:0}
 .mwp .m.a ul{margin:4px 0 8px;padding-left:20px}.mwp .m.a li{margin:3px 0}
@@ -101,7 +106,57 @@ const CSS = `
 .mwp .starters{display:flex;flex-wrap:wrap;gap:8px}
 .mwp .chip{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:9px 14px;font-size:14px;color:var(--ink);text-align:left}
 .mwp .chip:hover{border-color:var(--ink)}
-.mwp .comp{border-top:1px solid var(--line);padding:12px clamp(12px,2vw,20px);display:flex;gap:10px;align-items:center;background:var(--card)}
+.mwp .comp{border-top:1px solid var(--line);padding:12px clamp(12px,2vw,20px);display:flex;flex-direction:column;gap:10px;background:var(--card);position:relative}
+.mwp .crow{display:flex;gap:10px;align-items:flex-end}
+/* attachments: the + button, its menu, the tray above the box, files in messages and on the quote */
+.mwp .plus{flex:0 0 48px;width:48px;height:48px;border-radius:50%;border:1px solid var(--line);background:var(--card);color:var(--ink);display:inline-flex;align-items:center;justify-content:center;padding:0;transition:border-color .15s,background .15s,transform .2s}
+.mwp .plus:hover{border-color:var(--ink)}
+.mwp .plus svg{transition:transform .2s}
+.mwp .plus[aria-expanded=true]{background:var(--wash);border-color:var(--ink)}
+.mwp .plus[aria-expanded=true] svg{transform:rotate(45deg)}
+.mwp .plus:disabled{opacity:.45;cursor:default}
+.mwp .plus:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.mwp .amenu{position:absolute;left:clamp(12px,2vw,20px);bottom:calc(100% - 4px);z-index:30;min-width:264px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:6px;box-shadow:0 24px 48px -24px rgba(17,20,24,.45);animation:mwpm .16s ease-out;transform-origin:bottom left}
+@keyframes mwpm{from{opacity:0;transform:translateY(6px) scale(.98)}}
+.mwp .amenu button{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;color:var(--ink);text-align:left;padding:10px 12px;border-radius:11px}
+.mwp .amenu button:hover,.mwp .amenu button:focus-visible{background:var(--wash);outline:none}
+.mwp .amenu .ic{flex:0 0 34px;height:34px;border-radius:10px;background:var(--wash);display:inline-flex;align-items:center;justify-content:center;color:var(--ink)}
+.mwp .amenu b{display:block;font-size:14.5px;font-weight:600;line-height:1.25}
+.mwp .amenu small{display:block;font-size:12.5px;color:var(--faint);line-height:1.3}
+.mwp .amenu .lim{font-size:12px;color:var(--faint);padding:6px 12px 4px;border-top:1px solid var(--line);margin-top:4px}
+.mwp .tray{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 4px;-webkit-overflow-scrolling:touch}
+.mwp .fchip{position:relative;flex:0 0 auto;display:flex;align-items:center;gap:10px;max-width:260px;border:1px solid var(--line);border-radius:14px;padding:6px 34px 6px 6px;background:var(--field);overflow:hidden;animation:mwpf .18s}
+.mwp .fchip.bad{border-color:#f0b4ae}
+.mwp .ftile{flex:0 0 44px;width:44px;height:44px;border-radius:9px;background:var(--wash) center/cover no-repeat;display:inline-flex;align-items:center;justify-content:center;color:var(--soft);border:1px solid var(--line)}
+.mwp .ftile.pdf{background-color:rgba(232,72,55,.1);color:#c8382a;border-color:transparent}
+.mwp .ftile.drawing{background-color:rgba(63,200,244,.14);color:#1b8fb8;border-color:transparent}
+.mwp .ftile.sheet{background-color:rgba(46,160,90,.12);color:#23854a;border-color:transparent}
+.mwp .ftile.doc,.mwp .ftile.slides{background-color:rgba(70,110,230,.1);color:#3d63c9;border-color:transparent}
+.mwp .fmeta{min-width:0;display:flex;flex-direction:column}
+.mwp .fmeta b{font-size:13.5px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:170px}
+.mwp .fmeta span{font-size:12px;color:var(--faint);white-space:nowrap}
+.mwp .fchip.bad .fmeta span{color:#b42318;white-space:normal}
+.mwp .fx{position:absolute;top:6px;right:6px;width:22px;height:22px;border-radius:50%;border:0;background:var(--wash);color:var(--soft);display:inline-flex;align-items:center;justify-content:center;padding:0}
+.mwp .fx:hover{background:var(--ink);color:var(--bg)}
+.mwp .fbar{position:absolute;left:0;bottom:0;height:3px;background:linear-gradient(90deg,var(--blue),var(--lime));transition:width .2s}
+.mwp .anote{display:flex;align-items:flex-start;gap:10px;font-size:13px;color:#b42318;background:rgba(180,35,24,.06);border-radius:10px;padding:8px 10px}
+.mwp .anote button{margin-left:auto;border:0;background:none;color:inherit;font-size:13px;text-decoration:underline;text-underline-offset:3px;padding:0}
+.mwp .drop{position:absolute;inset:8px;z-index:40;border:2px dashed var(--blue);border-radius:18px;background:var(--card);background:color-mix(in srgb,var(--card) 90%,transparent);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;pointer-events:none;animation:mwpf .12s;text-align:center;padding:20px}
+.mwp .drop b{font-size:17px}.mwp .drop span{font-size:13.5px;color:var(--soft)}
+.mwp .pane.c{position:relative}
+.mwp .mfiles{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-bottom:6px}
+.mwp .mfile{display:flex;align-items:center;gap:10px;max-width:280px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:var(--ink);padding:6px 12px 6px 6px;text-align:left}
+.mwp .mfile:hover{border-color:var(--ink)}
+.mwp .mimg{display:block;border:1px solid var(--line);border-radius:14px;padding:0;overflow:hidden;background:var(--wash);width:168px;height:126px}
+.mwp .mimg img{width:100%;height:100%;object-fit:cover;display:block}
+.mwp .mimg:hover{border-color:var(--ink)}
+.mwp .qfiles{display:grid;gap:8px}
+.mwp .qfile{display:grid;grid-template-columns:52px minmax(0,1fr) auto;gap:12px;align-items:center;border:1px solid var(--line);border-radius:12px;padding:8px;background:var(--field)}
+.mwp .qfile .ftile{width:52px;height:52px;flex-basis:52px}
+.mwp .qfile .fmeta b{max-width:none}
+.mwp .qfile .acts{display:flex;gap:4px;align-items:center}
+.mwp .qfile .acts button{border:0;background:none;color:var(--soft);font-size:13px;padding:6px 8px;border-radius:8px;text-decoration:underline;text-underline-offset:3px}
+.mwp .qfile .acts button:hover{color:var(--ink)}
 .mwp .comp textarea{flex:1;min-width:0;resize:none;border:1px solid var(--line);border-radius:24px;padding:13px 18px;font:inherit;font-size:16px;line-height:20px;height:48px;max-height:160px;min-height:48px;background:var(--field);color:var(--ink);overflow-y:auto}
 .mwp .comp textarea::placeholder{color:var(--faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .mwp .comp .btn{min-height:48px;width:48px;padding:0}
@@ -216,6 +271,27 @@ function Rich({ text }) {
   });
   const inline = (s) => s.split(/(\*\*[^*]+\*\*)/g).map((x, i) => (/^\*\*[^*]+\*\*$/.test(x) ? <strong key={i}>{x.slice(2, -2)}</strong> : <React.Fragment key={i}>{x}</React.Fragment>));
   return blocks.map((b, i) => (b.list ? <ul key={i}>{b.list.map((l, j) => <li key={j}>{inline(l)}</li>)}</ul> : <p key={i}>{inline(b.p)}</p>));
+}
+
+// ---- attachments ----
+const ICONS = {
+  pdf: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 14h6M9 17h4" /></>,
+  drawing: <><path d="M3 21h18" /><path d="M4 17V5h6v4h10v8" /><path d="M10 9v8M14 13h3" /></>,
+  sheet: <><rect x="4" y="3" width="16" height="18" rx="2" /><path d="M4 9h16M4 15h16M10 3v18" /></>,
+  slides: <><rect x="3" y="4" width="18" height="13" rx="2" /><path d="M12 17v4M8 21h8" /></>,
+  doc: <><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z" /><path d="M14 3v5h5" /><path d="M9 12h6M9 15h6M9 18h3" /></>,
+  image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="1.8" /><path d="m21 16-5-5-9 9" /></>,
+};
+const Svg = ({ children, size = 20 }) => <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>;
+function FileTile({ f }) {
+  const kind = kindOf(f.type);
+  return f.thumb ? <span className="ftile" style={{ backgroundImage: 'url(' + f.thumb + ')' }} /> : <span className={'ftile ' + kind}><Svg>{ICONS[kind]}</Svg></span>;
+}
+const fileFacts = (f) => KIND_LABEL[kindOf(f.type)] + ' \u00b7 ' + sizeLabel(f.size);
+// A file the customer attached, as it shows in their own message: a picture, or a card with the file's name.
+function MessageFile({ f, onOpen }) {
+  if (f.thumb) return <button type="button" className="mimg" onClick={() => onOpen(f)} aria-label={'Open ' + f.name} title={f.name}><img src={f.thumb} alt={f.name} /></button>;
+  return <button type="button" className="mfile" onClick={() => onOpen(f)} title={'Open ' + f.name}><FileTile f={f} /><span className="fmeta"><b>{f.name}</b><span>{fileFacts(f)}</span></span></button>;
 }
 
 function ManufacturerReference({ url }) {
@@ -347,6 +423,9 @@ export default function Planner() {
   const [tab, setTab] = useState('chat'); const [asking, setAsking] = useState(false); const [vendors, setVendors] = useState([]); const [reps, setReps] = useState([]); const [defaultRep, setDefaultRep] = useState('');
   const [repWanted] = useState(() => linkedRepWanted());
   const [opening, setOpening] = useState(''); const ta = useRef(null);
+  // Files being added: in the tray above the message box until they are sent (or straight onto the quote).
+  const [pending, setPending] = useState([]); const [attachNote, setAttachNote] = useState(''); const [menu, setMenu] = useState(false); const [dragging, setDragging] = useState(0);
+  const fileInput = useRef(null); const cameraInput = useRef(null); const target = useRef('chat'); const plusBtn = useRef(null); const menuRef = useRef(null);
   const grow = useCallback((el) => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }, []);
   // Details and notes grow to show every line, after any change to the plan and when the screen turns or resizes.
   useEffect(() => { const all = () => document.querySelectorAll('.mwp .fact textarea, .mwp .item .nt').forEach(grow); all(); window.addEventListener('resize', all); return () => window.removeEventListener('resize', all); });
@@ -380,7 +459,7 @@ export default function Planner() {
       if (products.length === m.products.length) return { ...m, products };
       return { ...m, text: 'Some options from this earlier reply are no longer available in the Furniture Planner.', products, added: 0 };
     }));
-    setPlan(result.plan);
+    setPlan({ ...result.plan, files: (kept?.plan?.files || []).slice(0, MAX_FILES) });
     setUnknown(result.plan.unknown);
     setRestored(true);
   }, [kept]);
@@ -392,17 +471,58 @@ export default function Planner() {
   useEffect(() => { document.title = 'Midwest Furniture Planner'; const on = () => setScrolled(window.scrollY > 4); window.addEventListener('scroll', on); return () => window.removeEventListener('scroll', on); }, []);
   useEffect(() => { if (end.current) end.current.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [messages, busy]);
   const inPlan = useMemo(() => new Set(plan.items.map((i) => i.id)), [plan.items]);
+  const ready = pending.filter((f) => f.status === 'ready');
+  const uploading = pending.some((f) => f.status === 'uploading');
   const send = useCallback(async (text) => {
-    const t = String(text || '').trim(); if (!t || busy || !restored) return;
-    const next = [...messages, { role: 'user', text: t }];
+    const t = String(text || '').trim();
+    const files = pending.filter((f) => f.status === 'ready').map(({ path, name, type, size, thumb }) => ({ path, name, type, size, ...(thumb ? { thumb } : {}) }));
+    if ((!t && !files.length) || busy || !restored || pending.some((f) => f.status === 'uploading')) return;
+    const next = [...messages, { role: 'user', text: t, ...(files.length ? { files } : {}) }];
+    const withFiles = files.length ? { ...plan, files: addFiles(plan.files, files) } : plan;
     setMessages(next); setDraft(''); if (ta.current) ta.current.style.height = '48px'; setBusy(true);
-    const r = await post('chat', { messages: next.map((m) => ({ role: m.role, text: m.text })), plan: planPayload(plan) });
+    if (files.length) { setPending((x) => x.filter((f) => f.status !== 'ready')); setPlan((x) => ({ ...x, files: addFiles(x.files, files) })); }
+    const r = await post('chat', { messages: next.map((m) => ({ role: m.role, text: m.text, ...(m.files ? { files: m.files.map(fileLine) } : {}) })), plan: planPayload(withFiles) });
     setBusy(false);
     if (!r.ok) { setMessages([...next, { role: 'assistant', text: r.error, failed: true }]); return; }
-    if (r.plan) { setPlan({ project: { ...plan.project, ...r.plan.project }, items: r.plan.items, assumptions: r.plan.assumptions }); }
+    if (r.plan) { setPlan((x) => ({ project: { ...x.project, ...r.plan.project }, items: r.plan.items, assumptions: r.plan.assumptions, files: x.files || [] })); }
     setUnknown(Array.isArray(r.unknown) ? r.unknown : []);
     setMessages([...next, { role: 'assistant', text: r.reply || 'Here is what I found.', products: r.products || [], added: Number(r.added) || 0 }]);
-  }, [messages, plan, busy, restored]);
+  }, [messages, plan, busy, restored, pending]);
+  // Adds files from the + menu, a drop or a paste. Each one uploads at once, with its own progress; a file the planner
+  // cannot take says why. Into the chat tray (sent with the next message), or straight onto the quote.
+  const attach = (list, where = 'chat') => {
+    const files = Array.from(list || []); if (!files.length) return;
+    const room = MAX_FILES - (plan.files || []).length - pending.filter((f) => f.status !== 'error').length;
+    const notes = [];
+    files.forEach((file, i) => {
+      if (i >= room) { if (i === room) notes.push('A plan holds up to ' + MAX_FILES + ' files.'); return; }
+      const why = rejectReason(file); if (why) { notes.push(why); return; }
+      const id = uid();
+      setPending((x) => [...x, { id, name: file.name, type: file.type, size: file.size, status: 'uploading', progress: 0.02, where }]);
+      const patch = (p) => setPending((x) => x.map((f) => (f.id === id ? { ...f, ...p } : f)));
+      thumbnail(file).then((thumb) => { if (thumb) patch({ thumb }); });
+      uploadAttachment(file, (progress) => patch({ progress })).then((rec) => {
+        if (where === 'plan') {
+          setPending((x) => { const me = x.find((f) => f.id === id); if (me) setPlan((pl) => ({ ...pl, files: addFiles(pl.files, [{ ...rec, ...(me.thumb ? { thumb: me.thumb } : {}) }]) })); return x.filter((f) => f.id !== id); });
+        } else patch({ ...rec, status: 'ready', progress: 1 });
+      }).catch((e) => patch({ status: 'error', error: 'Could not upload: ' + ((e && e.message) || 'please try again') + '.' }));
+    });
+    setAttachNote(notes.join(' '));
+  };
+  const pick = (where, camera) => { target.current = where; setMenu(false); const el = camera ? cameraInput.current : fileInput.current; if (el) { el.value = ''; el.click(); } };
+  const dropPending = (id) => setPending((x) => x.filter((f) => f.id !== id));
+  const removeFile = (path) => setPlan((x) => ({ ...x, files: (x.files || []).filter((f) => f.path !== path) }));
+  const openFile = async (f) => { if (!(await openAttachment(f))) setAttachNote('That file could not be opened just now. Please try again.'); };
+  // The menu closes on a tap outside it or Escape.
+  useEffect(() => {
+    if (!menu) return undefined;
+    const away = (e) => { if (menuRef.current && !menuRef.current.contains(e.target) && plusBtn.current && !plusBtn.current.contains(e.target)) setMenu(false); };
+    const esc = (e) => { if (e.key === 'Escape') { setMenu(false); if (plusBtn.current) plusBtn.current.focus(); } };
+    document.addEventListener('pointerdown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', esc); };
+  }, [menu]);
+  useEffect(() => { if (!attachNote) return undefined; const t = setTimeout(() => setAttachNote(''), 9000); return () => clearTimeout(t); }, [attachNote]);
+  const hasFiles = (e) => Array.from((e.dataTransfer && e.dataTransfer.types) || []).includes('Files');
   const add = async (p) => {
     const result = await post('validate', { products: [planLine(p)] });
     const item = result.products?.[0];
@@ -437,7 +557,7 @@ export default function Planner() {
   };
   const makePdf = async (checkedPlan) => {
     const [{ buildPlanPdf }, logo] = await Promise.all([import('./planPdf.js'), fetch('/mw-logo.png').then((r) => r.arrayBuffer()).catch(() => null)]);
-    return buildPlanPdf({ plan: checkedPlan, logoBytes: logo, refId: ref });
+    return buildPlanPdf({ plan: checkedPlan, logoBytes: logo, refId: ref, files: plan.files || [] });
   };
   // The PDF opens in a new tab, every time it is pressed. The tab is opened at the tap (so no browser blocks it)
   // and pointed at the file once it is made; if a browser refuses new tabs, the file downloads instead.
@@ -457,7 +577,7 @@ export default function Planner() {
     } catch (e) { if (tab && !tab.closed) tab.close(); }
     finally { setPdfBusy(false); }
   };
-  const reset = () => { if (!window.confirm('Start a new plan? This clears the conversation and the plan on this device.')) return; restoreGeneration.current++; setMessages([]); setPlan(EMPTY_PLAN); setUnknown([]); setCatalogError(''); setRestored(true); };
+  const reset = () => { if (!window.confirm('Start a new plan? This clears the conversation and the plan on this device.')) return; restoreGeneration.current++; setMessages([]); setPlan(EMPTY_PLAN); setPending([]); setAttachNote(''); setUnknown([]); setCatalogError(''); setRestored(true); };
   const facts = [['room', 'Space', 'Classroom, library, office'], ['organization', 'School or organization', 'Name'], ['headcount', 'People', 'How many'], ['age_group', 'Age group', 'Grade or ages'], ['dimensions', 'Room size', 'e.g. 30 x 32 ft'], ['timeline', 'Timeline', 'e.g. before August'], ['location', 'Location', 'City and state'], ['constraints', 'Needs', 'Storage, power, accessibility']];
   const shownFacts = facts.filter(([k]) => (plan.project[k] && String(plan.project[k]).trim()) || opening === k);
   const missingFacts = facts.filter(([k]) => !((plan.project[k] && String(plan.project[k]).trim()) || opening === k));
@@ -485,14 +605,22 @@ export default function Planner() {
       </div>}
       {view === 'landing' ? <Landing onStart={() => { setTab('chat'); setView('plan'); }} vendors={vendors} /> : (
         <main className="ws" data-tab={tab}>
-          <section className="pane c" aria-label="Planning conversation">
+          <section className="pane c" aria-label="Planning conversation"
+            onDragEnter={(e) => { if (hasFiles(e)) { e.preventDefault(); setDragging((n) => n + 1); } }}
+            onDragOver={(e) => { if (hasFiles(e)) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } }}
+            onDragLeave={(e) => { if (hasFiles(e)) setDragging((n) => Math.max(0, n - 1)); }}
+            onDrop={(e) => { if (!hasFiles(e)) return; e.preventDefault(); setDragging(0); if (restored) attach(e.dataTransfer.files, 'chat'); }}>
+            {dragging > 0 && <div className="drop" data-drop><Svg size={28}>{ICONS.pdf}</Svg><b>Drop to attach</b><span>Floor plans, photos, drawings or documents, up to 25 MB each</span></div>}
             <div className="msgs" aria-live="polite">
               <div className="m a"><div className="who"><i />Midwest Planner</div><p>Hi! Tell me about the space you are planning: what kind of room, about how many people, and anything I should know. I will suggest real furniture from the brands Midwest carries and build your planning quote as we go.</p>
                 {!messages.length && <div className="starters" style={{ marginTop: 12 }}>{STARTERS.map((s) => <button key={s} type="button" className="chip" onClick={() => send(s)}>{s}</button>)}</div>}
               </div>
               {messages.map((m, i) => (
                 <div key={i} className={'m ' + (m.role === 'user' ? 'u' : 'a')}>
-                  {m.role === 'user' ? m.text : <>
+                  {m.role === 'user' ? <>
+                    {m.files && m.files.length > 0 && <div className="mfiles" data-message-files={m.files.length}>{m.files.map((f) => <MessageFile key={f.path} f={f} onOpen={openFile} />)}</div>}
+                    {m.text && <div className="ubub">{m.text}</div>}
+                  </> : <>
                     <div className="who"><i />Midwest Planner</div><Rich text={m.text} />
                     {m.added > 0 && <div className="added" data-added={m.added}>{m.added === 1 ? 'Added 1 item to your plan' : 'Added ' + m.added + ' items to your plan'}<button type="button" onClick={() => setTab('plan')}>View plan</button></div>}
                     {restored && m.products && m.products.length > 0 && <div className="cards" style={{ marginTop: 12 }}>{m.products.map((p) => <ProductCard key={p.id} p={p} onAdd={add} added={inPlan.has(p.id)} />)}</div>}
@@ -503,10 +631,29 @@ export default function Planner() {
               <div ref={end} />
             </div>
             <form className="comp" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
-              <textarea ref={ta} rows={1} value={draft} placeholder="Tell me about your space" aria-label="Message" maxLength={2000}
-                onChange={(e) => { setDraft(e.target.value); e.target.style.height = '48px'; e.target.style.height = Math.min(160, Math.max(48, e.target.scrollHeight + 2)) + 'px'; }}
-                onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); } }} />
-              <button type="submit" className="btn" disabled={!restored || busy || !draft.trim()} aria-label="Send">&#8593;</button>
+              {menu && <div className="amenu" role="menu" ref={menuRef} aria-label="Attach">
+                <button type="button" role="menuitem" onClick={() => pick('chat')} data-attach-files autoFocus><span className="ic"><Svg>{ICONS.drawing}</Svg></span><span><b>Floor plan or file</b><small>PDF, image, CAD drawing or document</small></span></button>
+                <button type="button" role="menuitem" onClick={() => pick('chat', true)} data-attach-photo><span className="ic"><Svg><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></Svg></span><span><b>Photo of the room</b><small>Take one or choose from your photos</small></span></button>
+                <div className="lim">Up to {MAX_FILES} files, 25 MB each. Midwest sees them with your request.</div>
+              </div>}
+              {attachNote && <div className="anote" role="alert" data-attach-note>{attachNote}<button type="button" onClick={() => setAttachNote('')}>Dismiss</button></div>}
+              {pending.some((f) => f.where === 'chat') && <div className="tray" data-tray>{pending.filter((f) => f.where === 'chat').map((f) => (
+                <div key={f.id} className={'fchip' + (f.status === 'error' ? ' bad' : '')} data-pending={f.status}>
+                  <FileTile f={f} />
+                  <span className="fmeta"><b title={f.name}>{f.name}</b><span>{f.status === 'error' ? f.error : f.status === 'uploading' ? 'Uploading ' + Math.round((f.progress || 0) * 100) + '%' : fileFacts(f)}</span></span>
+                  <button type="button" className="fx" onClick={() => dropPending(f.id)} aria-label={'Remove ' + f.name}><Svg size={12}><path d="M6 6l12 12M18 6 6 18" /></Svg></button>
+                  {f.status === 'uploading' && <span className="fbar" style={{ width: Math.round((f.progress || 0) * 100) + '%' }} />}
+                </div>))}</div>}
+              <div className="crow">
+                <button type="button" className="plus" ref={plusBtn} aria-label="Attach files" aria-haspopup="menu" aria-expanded={menu} title="Attach a floor plan, photo or file" disabled={!restored} onClick={() => setMenu((v) => !v)} data-attach><Svg size={22}><path d="M12 5v14M5 12h14" /></Svg></button>
+                <textarea ref={ta} rows={1} value={draft} placeholder={ready.length ? 'Add a note about your file (optional)' : 'Tell me about your space'} aria-label="Message" maxLength={2000}
+                  onChange={(e) => { setDraft(e.target.value); e.target.style.height = '48px'; e.target.style.height = Math.min(160, Math.max(48, e.target.scrollHeight + 2)) + 'px'; }}
+                  onPaste={(e) => { const fs = Array.from((e.clipboardData && e.clipboardData.files) || []); if (fs.length) { e.preventDefault(); attach(fs, 'chat'); } }}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(draft); } }} />
+                <button type="submit" className="btn" disabled={!restored || busy || uploading || (!draft.trim() && !ready.length)} aria-label={uploading ? 'Waiting for your file to upload' : 'Send'} title={uploading ? 'Waiting for your file to upload' : undefined}>&#8593;</button>
+              </div>
+              <input ref={fileInput} type="file" multiple accept={ACCEPT} hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} data-file-input />
+              <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} />
             </form>
           </section>
           <section className="pane q" aria-label="Your planning quote">
@@ -522,7 +669,26 @@ export default function Planner() {
                   <div className="lbl">Project</div>
                   <div className="hint">The planner fills these in as you chat. Tap any detail to change it.</div>
                   {shownFacts.length > 0 && <div className="facts">{shownFacts.map(([k, l, ph]) => <label key={k} className={'fact' + (String(plan.project[k] || '').length > 28 ? ' wide' : '')}><span>{l}</span><textarea rows={1} ref={grow} value={plan.project[k] || ''} onChange={(e) => { grow(e.target); setFact(k)(e); }} placeholder={ph} autoFocus={opening === k} onBlur={() => { if (opening === k) setOpening(''); }} data-fact={k} /></label>)}</div>}
-                  {missingFacts.length > 0 && <div className="addfacts">{missingFacts.map(([k, l]) => <button key={k} type="button" onClick={() => setOpening(k)} data-add-fact={k}>+ {l}</button>)}</div>}
+                  {(missingFacts.length > 0 || !(plan.files || []).length) && <div className="addfacts">{missingFacts.map(([k, l]) => <button key={k} type="button" onClick={() => setOpening(k)} data-add-fact={k}>+ {l}</button>)}{!(plan.files || []).length && <button type="button" onClick={() => pick('plan')} disabled={!restored} data-add-files>+ Floor plan or file</button>}</div>}
+                  {((plan.files || []).length > 0 || pending.some((f) => f.where === 'plan')) && <>
+                    <div className="lbl">Floor plans and files</div>
+                    <div className="qfiles" data-quote-files>
+                      {(plan.files || []).map((f) => (
+                        <div key={f.path} className="qfile" data-quote-file={f.name}>
+                          <FileTile f={f} />
+                          <span className="fmeta"><b title={f.name}>{f.name}</b><span>{fileFacts(f)}</span></span>
+                          <span className="acts"><button type="button" onClick={() => openFile(f)}>Open</button><button type="button" onClick={() => removeFile(f.path)} aria-label={'Remove ' + f.name}>Remove</button></span>
+                        </div>))}
+                      {pending.filter((f) => f.where === 'plan').map((f) => (
+                        <div key={f.id} className="qfile" data-pending={f.status}>
+                          <FileTile f={f} />
+                          <span className="fmeta"><b title={f.name}>{f.name}</b><span style={f.status === 'error' ? { color: '#b42318', whiteSpace: 'normal' } : undefined}>{f.status === 'error' ? f.error : 'Uploading ' + Math.round((f.progress || 0) * 100) + '%'}</span></span>
+                          <span className="acts"><button type="button" onClick={() => dropPending(f.id)}>{f.status === 'error' ? 'Dismiss' : 'Cancel'}</button></span>
+                        </div>))}
+                    </div>
+                    {(plan.files || []).length + pending.length < MAX_FILES && <div className="addfacts"><button type="button" onClick={() => pick('plan')} data-add-files>+ Add another file</button></div>}
+                    <div className="hint" style={{ marginTop: 8 }}>Midwest receives these with your request.</div>
+                  </>}
                   <div className="lbl">Furniture</div>
                   {restored && visibleItems.length === 0 && <div className="empty">Ask the planner for ideas, or add products from the suggestions.</div>}
                   {visibleItems.map((it, idx) => (
