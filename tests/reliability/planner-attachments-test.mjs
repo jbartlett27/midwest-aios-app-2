@@ -22,6 +22,8 @@ const MUTANTS = [
   ['staff read the file names on the card', 'api/plan.js', "(attachments.length ? '. Customer files", "(false ? '. Customer files"],
   ['the PDF lists the files', 'src/planner/planPdf.js', "if (attached.length) { section(", "if (false) { section("],
   ['previews stay on the device', 'src/planner/Planner.jsx', "const fileLine = (f) => ({ path: f.path, name: f.name, type: f.type, size: f.size });", "const fileLine = (f) => f;"],
+  ['iPhone photos become readable', 'src/planner/attachments.js', "const heic = type === 'image/heic' || type === 'image/heif';", "const heic = false;"],
+  ['Photos opens the library', 'src/planner/Planner.jsx', "from === 'photos' ? photoInput : fileInput", "from === 'photos' ? cameraInput : fileInput"],
   ['sending carries the files', 'src/planner/Planner.jsx', "...(m.files ? { files: m.files.map(fileLine) } : {})", "...{}"],
   ['a saved plan keeps its files', 'src/planner/Planner.jsx', "setPlan({ ...result.plan, files: (kept?.plan?.files || []).slice(0, MAX_FILES) });", "setPlan(result.plan);"],
 ];
@@ -55,7 +57,30 @@ assert.ok(A.PATH_RE.test(path), 'the path matches the rule the bucket enforces')
 const sql = fs.readFileSync(ROOT + 'supabase/migrations/20261214070000_planner_attachments.sql', 'utf8');
 assert.ok(sql.includes("'^planner/[0-9]{4}-[0-9]{2}-[0-9]{2}/[0-9a-f]{32}/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$'") && A.PATH_RE.source === '^planner\\/\\d{4}-\\d{2}-\\d{2}\\/[0-9a-f]{32}\\/[A-Za-z0-9][A-Za-z0-9._-]{0,99}$', 'the browser and the database agree on the path rule');
 assert.ok(/public, file_size_limit, allowed_mime_types\)\s*values \('planner-attachments', 'planner-attachments', false, 26214400/.test(sql), 'the bucket is private with a 25 MB limit');
-assert.ok(/storage\.allow_only_operation\('object\.get_authenticated'\)/.test(sql) && !/for (update|delete)/i.test(sql), 'the public key can download one file by path, never list, change or delete');
+const fix = fs.readFileSync(ROOT + 'supabase/migrations/20261215235500_planner_attachments_download_fix.sql', 'utf8');
+assert.ok(/allow_any_operation\(array\['object\.get_authenticated', 'object\.get_authenticated_info'\]\)/.test(fix) && !/object\.list|for (update|delete)/i.test(sql + fix), 'the public key can open one file by path (its details are checked first), never list, change or delete');
+// Phone photos become a JPEG the planner can read; everything else goes up untouched.
+{
+  const was = { Image: globalThis.Image, document: globalThis.document, c: URL.createObjectURL, r: URL.revokeObjectURL };
+  let broken = false; let sizes = []; const drawn = [];
+  URL.createObjectURL = () => 'blob:x'; URL.revokeObjectURL = () => {};
+  globalThis.Image = class { constructor() { this.naturalWidth = 4032; this.naturalHeight = 3024; } set src(v) { setTimeout(() => (broken ? this.onerror() : this.onload()), 0); } };
+  globalThis.document = { createElement: () => ({ getContext: () => ({ fillRect() {}, drawImage() {} }), toBlob(cb, type) { drawn.push([this.width, this.height]); cb(new Blob([Buffer.alloc(sizes.shift())], { type })); } }) };
+  const photo = (name, type, n) => new File([Buffer.alloc(n)], name, { type });
+  const small = photo('a.jpg', 'image/jpeg', 1000); const pdf = photo('a.pdf', 'application/pdf', 5000000);
+  assert.ok(await A.readablePhoto(small) === small && await A.readablePhoto(pdf) === pdf, 'a small photo and a PDF go up exactly as they are');
+  sizes = [900000];
+  const heic = await A.readablePhoto(photo('IMG_1.HEIC', 'image/heic', 2000));
+  assert.deepEqual([heic.name, heic.type, heic.size], ['IMG_1.jpg', 'image/jpeg', 900000], 'an iPhone HEIC photo becomes a JPEG');
+  assert.deepEqual(drawn.at(-1), [3000, 2250], 'it keeps its shape, at most 3000 px');
+  sizes = [4000000, 1200000];
+  const large = await A.readablePhoto(photo('room.jpg', 'image/jpeg', 6000000));
+  assert.equal(large.size, 1200000, 'a photo still too large is made smaller again');
+  broken = true;
+  const odd = photo('IMG_2.heic', 'image/heic', 2000);
+  assert.ok(await A.readablePhoto(odd) === odd, 'a photo the browser cannot draw still uploads');
+  Object.assign(globalThis, { Image: was.Image, document: was.document }); URL.createObjectURL = was.c; URL.revokeObjectURL = was.r;
+}
 for (const t of A.TYPES) assert.ok(sql.includes("'" + t + "'"), 'the bucket takes ' + t);
 assert.equal(A.rejectReason({ name: 'big.pdf', type: 'application/pdf', size: 26 * 1024 * 1024 }), 'big.pdf is larger than 25 MB. Please attach a smaller copy.', 'a file over 25 MB is refused with a plain reason');
 assert.match(A.rejectReason({ name: 'x.zip', type: 'application/zip', size: 10 }), /cannot be attached/, 'an unknown type is refused');
@@ -165,7 +190,15 @@ const plus = $('[data-attach]');
 assert.ok(plus && plus.getAttribute('aria-label') === 'Attach files', 'the message box has a + button on its left');
 assert.equal(plus.nextElementSibling.tagName, 'TEXTAREA', 'the + sits just left of the message box');
 await act(async () => plus.click());
-assert.ok($('[role=menu]') && $('[data-attach-files]') && $('[data-attach-photo]'), 'the + opens a menu: a floor plan or file, or a photo of the room');
+assert.deepEqual($$('[role=menuitem] b').map((e) => e.textContent), ['Take a photo', 'Photos', 'Files'], 'the + offers the camera, your photos and your files');
+assert.equal($('[data-camera-input]').getAttribute('capture'), 'environment', 'Take a photo opens the camera');
+assert.ok($('[data-photo-input]').multiple && !$('[data-photo-input]').hasAttribute('capture'), 'Photos opens the library, several at once');
+await act(async () => $('[data-attach-photo]').click());
+assert.ok($('[data-photo-input]').dataset.clicked && !$('[data-camera-input]').dataset.clicked && !$('[data-file-input]').dataset.clicked, 'Photos opens the photo picker, not the camera');
+await act(async () => plus.click());
+await act(async () => $('[data-attach-camera]').click());
+assert.ok($('[data-camera-input]').dataset.clicked, 'Take a photo opens the camera input');
+await act(async () => plus.click());
 assert.equal(plus.getAttribute('aria-expanded'), 'true');
 await act(async () => $('[data-attach-files]').click());
 assert.ok(!$('[role=menu]'), 'choosing closes the menu');

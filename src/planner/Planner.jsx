@@ -2,7 +2,7 @@
 // scoped assistant over Midwest's vendor catalogues, reviews a planning quote, downloads it as a PDF and can ask for a
 // priced quote. Everything it sends goes to /api/plan, which holds the rules (no prices, no internal data).
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { ACCEPT, MAX_FILES, rejectReason, uploadAttachment, thumbnail, openAttachment, kindOf, KIND_LABEL, sizeLabel } from './attachments.js';
+import { ACCEPT, MAX_FILES, rejectReason, uploadAttachment, readablePhoto, thumbnail, openAttachment, kindOf, KIND_LABEL, sizeLabel } from './attachments.js';
 
 const API = '/api/plan';
 const STORE = 'mw_plan_v1';
@@ -119,6 +119,7 @@ const CSS = `
 .mwp .amenu{position:absolute;left:clamp(12px,2vw,20px);bottom:calc(100% - 4px);z-index:30;min-width:264px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:6px;box-shadow:0 24px 48px -24px rgba(17,20,24,.45);animation:mwpm .16s ease-out;transform-origin:bottom left}
 @keyframes mwpm{from{opacity:0;transform:translateY(6px) scale(.98)}}
 .mwp .amenu button{display:flex;align-items:center;gap:12px;width:100%;border:0;background:transparent;color:var(--ink);text-align:left;padding:10px 12px;border-radius:11px}
+@media (hover:hover) and (pointer:fine){.mwp .amenu .cam{display:none}}
 .mwp .amenu button:hover,.mwp .amenu button:focus-visible{background:var(--wash);outline:none}
 .mwp .amenu .ic{flex:0 0 34px;height:34px;border-radius:10px;background:var(--wash);display:inline-flex;align-items:center;justify-content:center;color:var(--ink)}
 .mwp .amenu b{display:block;font-size:14.5px;font-weight:600;line-height:1.25}
@@ -425,7 +426,7 @@ export default function Planner() {
   const [opening, setOpening] = useState(''); const ta = useRef(null);
   // Files being added: in the tray above the message box until they are sent (or straight onto the quote).
   const [pending, setPending] = useState([]); const [attachNote, setAttachNote] = useState(''); const [menu, setMenu] = useState(false); const [dragging, setDragging] = useState(0);
-  const fileInput = useRef(null); const cameraInput = useRef(null); const target = useRef('chat'); const plusBtn = useRef(null); const menuRef = useRef(null);
+  const fileInput = useRef(null); const photoInput = useRef(null); const cameraInput = useRef(null); const target = useRef('chat'); const plusBtn = useRef(null); const menuRef = useRef(null);
   const grow = useCallback((el) => { if (el) { el.style.height = 'auto'; el.style.height = el.scrollHeight + 'px'; } }, []);
   // Details and notes grow to show every line, after any change to the plan and when the screen turns or resizes.
   useEffect(() => { const all = () => document.querySelectorAll('.mwp .fact textarea, .mwp .item .nt').forEach(grow); all(); window.addEventListener('resize', all); return () => window.removeEventListener('resize', all); });
@@ -500,8 +501,11 @@ export default function Planner() {
       const id = uid();
       setPending((x) => [...x, { id, name: file.name, type: file.type, size: file.size, status: 'uploading', progress: 0.02, where }]);
       const patch = (p) => setPending((x) => x.map((f) => (f.id === id ? { ...f, ...p } : f)));
-      thumbnail(file).then((thumb) => { if (thumb) patch({ thumb }); });
-      uploadAttachment(file, (progress) => patch({ progress })).then((rec) => {
+      readablePhoto(file).then((ready) => {
+        if (ready !== file) patch({ name: ready.name, type: ready.type, size: ready.size });
+        thumbnail(ready).then((thumb) => { if (thumb) patch({ thumb }); });
+        return uploadAttachment(ready, (progress) => patch({ progress }));
+      }).then((rec) => {
         if (where === 'plan') {
           setPending((x) => { const me = x.find((f) => f.id === id); if (me) setPlan((pl) => ({ ...pl, files: addFiles(pl.files, [{ ...rec, ...(me.thumb ? { thumb: me.thumb } : {}) }]) })); return x.filter((f) => f.id !== id); });
         } else patch({ ...rec, status: 'ready', progress: 1 });
@@ -509,7 +513,7 @@ export default function Planner() {
     });
     setAttachNote(notes.join(' '));
   };
-  const pick = (where, camera) => { target.current = where; setMenu(false); const el = camera ? cameraInput.current : fileInput.current; if (el) { el.value = ''; el.click(); } };
+  const pick = (where, from) => { target.current = where; setMenu(false); const el = (from === 'camera' ? cameraInput : from === 'photos' ? photoInput : fileInput).current; if (el) { el.value = ''; el.click(); } };
   const dropPending = (id) => setPending((x) => x.filter((f) => f.id !== id));
   const removeFile = (path) => setPlan((x) => ({ ...x, files: (x.files || []).filter((f) => f.path !== path) }));
   const openFile = async (f) => { if (!(await openAttachment(f))) setAttachNote('That file could not be opened just now. Please try again.'); };
@@ -632,8 +636,9 @@ export default function Planner() {
             </div>
             <form className="comp" onSubmit={(e) => { e.preventDefault(); send(draft); }}>
               {menu && <div className="amenu" role="menu" ref={menuRef} aria-label="Attach">
-                <button type="button" role="menuitem" onClick={() => pick('chat')} data-attach-files autoFocus><span className="ic"><Svg>{ICONS.drawing}</Svg></span><span><b>Floor plan or file</b><small>PDF, image, CAD drawing or document</small></span></button>
-                <button type="button" role="menuitem" onClick={() => pick('chat', true)} data-attach-photo><span className="ic"><Svg><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></Svg></span><span><b>Photo of the room</b><small>Take one or choose from your photos</small></span></button>
+                <button type="button" role="menuitem" className="cam" onClick={() => pick('chat', 'camera')} data-attach-camera><span className="ic"><Svg><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></Svg></span><span><b>Take a photo</b><small>Open the camera</small></span></button>
+                <button type="button" role="menuitem" onClick={() => pick('chat', 'photos')} data-attach-photo autoFocus><span className="ic"><Svg>{ICONS.image}</Svg></span><span><b>Photos</b><small>Choose from your pictures</small></span></button>
+                <button type="button" role="menuitem" onClick={() => pick('chat')} data-attach-files><span className="ic"><Svg>{ICONS.pdf}</Svg></span><span><b>Files</b><small>Floor plan, PDF, CAD drawing or document</small></span></button>
                 <div className="lim">Up to {MAX_FILES} files, 25 MB each. Midwest sees them with your request.</div>
               </div>}
               {attachNote && <div className="anote" role="alert" data-attach-note>{attachNote}<button type="button" onClick={() => setAttachNote('')}>Dismiss</button></div>}
@@ -653,7 +658,8 @@ export default function Planner() {
                 <button type="submit" className="btn" disabled={!restored || busy || uploading || (!draft.trim() && !ready.length)} aria-label={uploading ? 'Waiting for your file to upload' : 'Send'} title={uploading ? 'Waiting for your file to upload' : undefined}>&#8593;</button>
               </div>
               <input ref={fileInput} type="file" multiple accept={ACCEPT} hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} data-file-input />
-              <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} />
+              <input ref={photoInput} type="file" multiple accept="image/*" hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} data-photo-input />
+              <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { attach(e.target.files, target.current); e.target.value = ''; }} data-camera-input />
             </form>
           </section>
           <section className="pane q" aria-label="Your planning quote">
