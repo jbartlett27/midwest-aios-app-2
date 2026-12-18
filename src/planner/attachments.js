@@ -126,6 +126,35 @@ export function uploadAttachment(file, onProgress, path = newPath(file.name)) {
   });
 }
 
+// Phone photos, made readable: the planner reads JPEG, PNG and WebP up to 3.75 MB, and iPhones make HEIC files and larger
+// photos. Those are redrawn here as a JPEG of at most 3000 px before they upload. Anything else, or a photo this browser
+// cannot draw, goes up exactly as it is.
+export const READABLE_BYTES = 3500000;
+export function readablePhoto(file) {
+  const type = fileType(file.name, file.type);
+  const heic = type === 'image/heic' || type === 'image/heif';
+  if (!heic && !(/^image\/(jpeg|png|webp)$/.test(type) && file.size > READABLE_BYTES)) return Promise.resolve(file);
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file); const img = new Image();
+    const done = (f) => { URL.revokeObjectURL(url); resolve(f); };
+    img.onerror = () => done(file);
+    img.onload = () => {
+      const draw = ([max, quality], ...rest) => {
+        const s = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(img.naturalWidth * s)); c.height = Math.max(1, Math.round(img.naturalHeight * s));
+        const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob((b) => {
+          if (!b) return done(file);
+          if (b.size > READABLE_BYTES && rest.length) return draw(...rest);
+          return done(new File([b], String(file.name || 'photo').replace(/\.[A-Za-z0-9]{1,5}$/, '') + '.jpg', { type: 'image/jpeg' }));
+        }, 'image/jpeg', quality);
+      };
+      try { draw([3000, 0.86], [2400, 0.75], [1600, 0.7]); } catch (e) { done(file); }
+    };
+    img.src = url;
+  });
+}
+
 // A small preview for an image, kept on the device with the plan (JPEG data URL, at most 320 px). '' when the browser
 // cannot draw the file (HEIC on most browsers).
 export function thumbnail(file, max = 320) {
