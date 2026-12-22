@@ -371,7 +371,9 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   const unpaidRev=filteredJobs.filter(j=>j.paymentStatus==="unpaid"||!j.paymentStatus).reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);
   // Commission is paid on PROFIT (revenue - cost), not revenue. Single source of truth via _commissionFor.
   const totalComm=reps.filter(r=>!r.id.includes("SEED_FLAG")).reduce((s,r)=>{const rate=r.commissionRate||0;if(!rate)return s;return s+filteredJobs.filter(j=>j.salesRep===r.id).reduce((s2,j)=>s2+_commissionFor(j.id,rate),0)},0);
-  const netIncome=grossProfit-totalComm;
+  // Net income does not subtract totalComm: commissions are booked where they are paid (CGS
+  // Commissions, 65002 Compensation Expense), so they are already in the expenses above.
+  const netIncome=grossProfit;
   // Invoice-issued detection for AR. qtyInvoiced on line items is not maintained by
   // the real workflow (invoices are issued through Documents >> Invoices, which
   // tracks status in docStatuses under the INV- doc number), so gating AR on
@@ -582,7 +584,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     const next={..._bsBookRaw};delete next[key];_bsBookWrite(next);setBsEdit(null);
     notify('QuickBooks book balance removed: '+label);
   };
-  const _allPnlKeys=()=>{const o={rev_jobs:true,cogs_jobs:true,opex_comm:true};pnlRevCats.forEach(c=>o['revc_'+c.name]=true);pnlExpCats.forEach(c=>o['expc_'+c.name]=true);return o;};
+  const _allPnlKeys=()=>{const o={rev_jobs:true,cogs_jobs:true};pnlRevCats.forEach(c=>o['revc_'+c.name]=true);pnlExpCats.forEach(c=>o['expc_'+c.name]=true);return o;};
   const _allBsKeys=()=>{const o={bs_cash:true,bs_ar:true,bs_inv:true,bs_ap:true,bs_comm:true};[...bsModel.assetAccts,...bsModel.liabAccts,...bsModel.equityAccts].forEach(l=>{o['bsa_'+l.key]=true});return o;};
   const _periodLabel=new Date(dateFrom+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' \u2013 '+new Date(dateTo+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
 
@@ -612,9 +614,6 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       if(pnlOpen['cogs_jobs']){vendorSpend.forEach(v=>{html+=_pdfDet(v.name,'',v.spend)});if(Math.abs(_jobCostAdj)>0.005)html+=_pdfDet('Adjustments','vendor credits & standalone bills',_jobCostAdj);}
       pnlExpCats.forEach(c=>{html+=_pdfCat(c.name,c.txns.length+' txns',c.total);if(pnlOpen['expc_'+c.name])c.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0)})});
       html+='<tr style="border-top:2px solid #222;background:#f9f9f9"><td style="padding:10px 0;font-weight:700;font-size:14px">GROSS PROFIT</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px;color:'+(grossProfit>=0?"#059669":"#dc2626")+'">$'+grossProfit.toFixed(2)+' ('+grossMargin.toFixed(1)+'%)</td></tr>';
-      html+='<tr style="border-bottom:2px solid #222"><td style="padding:10px 0;font-weight:700;font-size:14px">OPERATING EXPENSES</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px">$'+totalComm.toFixed(2)+'</td></tr>';
-      html+=_pdfCat('Sales Commissions',commByRep.length+' reps',totalComm);
-      if(pnlOpen['opex_comm'])commByRep.forEach(r2=>{html+=_pdfDet(r2.name,'',r2.amount)});
       html+='<tr style="border-top:3px double #222;background:#f0fdf4"><td style="padding:12px 0;font-weight:700;font-size:16px">NET INCOME</td><td style="text-align:right;padding:12px 0;font-weight:700;font-size:16px;color:'+(netIncome>=0?"#059669":"#dc2626")+'">$'+netIncome.toFixed(2)+'</td></tr>';
       html+='</tbody></table>';
     } else if(type==="ar"){
@@ -802,10 +801,6 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
         c.txns.map(t=>_drillChild('et_'+t.id,(t.description||'Manual expense'),t.date||'',parseFloat(t.amount)||0,'#f87171',()=>_txnJump(t))),totalCost
       ))}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 16px",marginTop:18,borderRadius:12,background:"rgba(255,255,255,0.025)",backdropFilter:"blur(12px) saturate(160%)",WebkitBackdropFilter:"blur(12px) saturate(160%)",border:"1px solid rgba(255,255,255,0.06)"}}><span style={{fontSize:11,fontWeight:700,color:"#e5e5e5",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>GROSS PROFIT</span><span style={{fontSize:15,fontWeight:700,color:grossProfit>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}><AnimatedNumber value={grossProfit} prefix="$"/><span style={{fontSize:11,color:"#8a8a8a",marginLeft:8,fontWeight:600}}>{grossMargin.toFixed(1)}%</span></span></div>
-      <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",padding:"22px 0 10px 0",borderBottom:"1px solid rgba(251,191,36,0.25)"}}><span style={{fontSize:11,fontWeight:700,color:"#fbbf24",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>OPERATING EXPENSES</span><span style={{fontSize:16,fontWeight:700,color:"#f5f5f5",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}>{fmt(totalComm)}</span></div>
-      {_drillRow('opex_comm','Sales Commissions',commByRep.length+' rep'+(commByRep.length!==1?'s':''),totalComm,'#fbbf24',pnlOpen,_togglePnl,
-        commByRep.map(r2=>_drillChild('cm_'+r2.name,r2.name,'',r2.amount,'#fbbf24',null)),totalComm
-      )}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"16px 18px",marginTop:22,borderRadius:14,background:"rgba(255,255,255,0.03)",backdropFilter:"blur(14px) saturate(170%)",WebkitBackdropFilter:"blur(14px) saturate(170%)",border:"1px solid rgba(255,255,255,0.08)",borderTop:"1px solid rgba(255,255,255,0.14)"}}><span style={{fontSize:12,fontWeight:800,color:"#ffffff",letterSpacing:3.5,fontFamily:"'Satoshi',sans-serif"}}>NET INCOME</span><span style={{fontSize:19,fontWeight:800,color:netIncome>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.4}}><AnimatedNumber value={netIncome} prefix="$"/></span></div>
     </Card></div>}
 
@@ -2237,7 +2232,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
 
     {tab==="reports"&&<div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(250px,1fr))",gap:12}} className="resp-grid-2">
-        {[{title:"Profit & Loss Statement",desc:"Complete income statement with revenue by job, COGS by vendor, operating expenses, and net income",icon:"dollar",fn:()=>generatePDF("pnl")},
+        {[{title:"Profit & Loss Statement",desc:"Complete income statement with revenue by job, COGS by vendor, expenses by category, and net income",icon:"dollar",fn:()=>generatePDF("pnl")},
           {title:"Balance Sheet",desc:"Assets, liabilities, and equity snapshot with cash, receivables, inventory, payables, and retained earnings",icon:"briefcase",fn:()=>generatePDF("balance")},
           {title:"AR Aging Report",desc:"Accounts receivable broken down by aging bucket (current, 30, 60, 90, 90+) with customer detail",icon:"file",fn:()=>generatePDF("ar")},
           {title:"AP Aging Report",desc:"Accounts payable broken down by aging bucket (current, 30, 60, 90, 90+) with vendor detail and item counts",icon:"truck",fn:()=>generatePDF("ap")},
