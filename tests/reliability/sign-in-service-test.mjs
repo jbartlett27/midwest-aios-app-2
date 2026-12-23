@@ -1,0 +1,166 @@
+// The sign-in service (supabase/functions/mw-auth/core.js) against a software passkey and an in-memory database.
+import assert from 'node:assert/strict';
+import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from 'node:crypto';
+import { handle, b64u, derToRaw, RECENT_SIGNIN_S } from '../../supabase/functions/mw-auth/core.js';
+
+const sha = (x) => createHash('sha256').update(x).digest();
+const u8 = (x) => new Uint8Array(x);
+// ── just enough CBOR to be a phone ──
+const head = (m, n) => (n < 24 ? Buffer.from([m << 5 | n]) : n < 256 ? Buffer.from([m << 5 | 24, n]) : Buffer.from([m << 5 | 25, n >> 8, n & 255]));
+const cbor = (v) => typeof v === 'number' ? (v < 0 ? head(1, -1 - v) : head(0, v)) : typeof v === 'string' ? Buffer.concat([head(3, Buffer.byteLength(v)), Buffer.from(v)])
+  : v instanceof Map ? Buffer.concat([head(5, v.size), ...[...v].flatMap(([k, x]) => [cbor(k), cbor(x)])]) : Buffer.concat([head(2, v.length), Buffer.from(v)]);
+
+const KEYS = {
+  es256: () => { const k = generateKeyPairSync('ec', { namedCurve: 'P-256' }), j = k.publicKey.export({ format: 'jwk' }); return { cose: new Map([[1, 2], [3, -7], [-1, 1], [-2, Buffer.from(j.x, 'base64url')], [-3, Buffer.from(j.y, 'base64url')]]), sign: (d) => nodeSign('sha256', d, k.privateKey) }; },
+  ed25519: () => { const k = generateKeyPairSync('ed25519'), j = k.publicKey.export({ format: 'jwk' }); return { cose: new Map([[1, 1], [3, -8], [-1, 6], [-2, Buffer.from(j.x, 'base64url')]]), sign: (d) => nodeSign(null, d, k.privateKey) }; },
+  rs256: () => { const k = generateKeyPairSync('rsa', { modulusLength: 2048 }), j = k.publicKey.export({ format: 'jwk' }); return { cose: new Map([[1, 3], [3, -257], [-1, Buffer.from(j.n, 'base64url')], [-2, Buffer.from(j.e, 'base64url')]]), sign: (d) => nodeSign('sha256', d, k.privateKey) }; },
+};
+class Phone {
+  constructor(kind = 'es256', { count = 0 } = {}) { Object.assign(this, KEYS[kind]()); this.id = randomBytes(20); this.count = count; }
+  auth(flags, rp, extra = Buffer.alloc(0)) { const c = Buffer.alloc(4); c.writeUInt32BE(this.count); return Buffer.concat([sha(rp), Buffer.from([flags]), c, extra]); }
+  client(type, challenge, origin) { return Buffer.from(JSON.stringify({ type, challenge, origin, crossOrigin: false })); }
+  create(challenge, { origin = 'https://midwestaios.com', rp = 'midwestaios.com', flags = 0x5d } = {}) {
+    const at = Buffer.concat([Buffer.from('fbfc3007154e4ecc8c0b6e020557d7bd', 'hex'), Buffer.from([0, this.id.length]), this.id, cbor(this.cose)]);
+    return { id: b64u(u8(this.id)), response: { clientDataJSON: b64u(u8(this.client('webauthn.create', challenge, origin))), attestationObject: b64u(u8(cbor(new Map([['fmt', 'none'], ['attStmt', new Map()], ['authData', this.auth(flags, rp, at)]])))), transports: ['internal', 'hybrid', '<b>'] } };
+  }
+  get(challenge, { origin = 'https://midwestaios.com', rp = 'midwestaios.com', flags = 0x1d, type = 'webauthn.get', signer = this } = {}) {
+    const cd = this.client(type, challenge, origin), ad = this.auth(flags, rp);
+    return { id: b64u(u8(this.id)), response: { clientDataJSON: b64u(u8(cd)), authenticatorData: b64u(u8(ad)), signature: b64u(u8(signer.sign(Buffer.concat([ad, sha(cd)])))) } };
+  }
+}
+
+// ── the database, as the function sees it ──
+function world() {
+  const t = { mw_passkeys: [], mw_passkey_challenges: [], mw_clerk_links: [{ clerk_sub: 'user_j', user_id: 'USR-000' }] };
+  const users = { 'USR-000': { id: 'USR-000', username: 'master', name: 'Master Admin', role: 'admin', pw: 'm-pass' }, 'USR-003': { id: 'USR-003', username: 'lisa', name: 'Lisa', role: 'office', pw: 'l-pass' } };
+  const sessions = new Map(), gate = new Map(), w = { t, users, sessions, gate, clock: Date.UTC(2026, 11, 23), tokens: [], jwks: {}, fetched: [] };
+  const out = (u) => { const { pw: _pw, ...x } = u; return x; };
+  const open = (u) => { const s = randomBytes(32).toString('hex'); sessions.set(s, { id: u.id, at: w.clock }); return { ...out(u), session: s }; };
+  const fns = {
+    mw_gate_hit: (a) => { const g = gate.get(a.p_key); const n = !g || g.at + a.p_seconds * 1000 < w.clock ? { n: 1, at: w.clock } : { n: g.n + 1, at: g.at }; gate.set(a.p_key, n); return n.n <= a.p_limit; },
+    mw_login: (a) => { const u = Object.values(users).find((x) => x.username === a.p_username && x.pw === a.p_password); return u ? open(u) : null; },
+    mw_check_login: (a) => { const u = Object.values(users).find((x) => x.username === a.p_username && x.pw === a.p_password); return u ? out(u) : null; },
+    mw_session_open: (a) => (users[a.p_user] ? open(users[a.p_user]) : null),
+    mw_session_user: (a) => { const s = sessions.get(a.p_session); return s && users[s.id] ? { ...out(users[s.id]), session_age: Math.floor((w.clock - s.at) / 1000) } : null; },
+    mw_session_close: (a) => { sessions.delete(a.p_session); return null; },
+  };
+  const rest = async (method, path, body) => {
+    const [table, q = ''] = path.split('?'); const tests = [];
+    for (const [k, v] of new URLSearchParams(q)) { if (['select', 'order'].includes(k)) continue; const m = /^(eq|lt|gt)\.(.*)$/s.exec(v); assert(m, 'filter ' + v); tests.push((r) => m[1] === 'eq' ? String(r[k]) === m[2] : m[1] === 'lt' ? (typeof r[k] === 'number' ? r[k] < Number(m[2]) : r[k] < m[2]) : r[k] > m[2]); }
+    const hit = (r) => tests.every((f) => f(r)); assert(t[table], table);
+    if (method === 'GET') return t[table].filter(hit).map((r) => ({ ...r }));
+    if (method === 'POST') { assert(!t[table].some((r) => r.id === body.id), 'duplicate'); t[table].push({ created_at: new Date(w.clock).toISOString(), ...body }); return [body]; }
+    const rows = t[table].filter(hit);
+    if (method === 'PATCH') { rows.forEach((r) => Object.assign(r, body)); return rows; }
+    if (method === 'DELETE') { t[table] = t[table].filter((r) => !rows.includes(r)); return rows; }
+    throw new Error(method);
+  };
+  w.deps = { rpc: async (f, a) => { assert(fns[f], f); return fns[f](a); }, rest, now: () => w.clock,
+    token: async (u) => { w.tokens.push(u.id); return { access_token: 'jwt-for-' + (u.id || 'server'), expires_at: Math.floor(w.clock / 1000) + 3600 }; },
+    fetchJson: async (url) => { w.fetched.push(url); return w.jwks[url] || null; },
+    config: { rpId: 'midwestaios.com', rpName: 'Midwest AIOS', origins: ['https://midwestaios.com', 'https://www.midwestaios.com'], clerkIssuer: 'https://clerk.midwestaios.com', vercelIssuer: 'https://oidc.vercel.com/team', vercelAudience: 'https://vercel.com/team', vercelProject: 'prj_x' } };
+  w.go = (op, body, ip = '1.1.1.1') => handle(w.deps, op, body, ip);
+  return w;
+}
+const wait = (w, s) => { w.clock += s * 1000; };
+async function signIn(w, username = 'lisa', password = 'l-pass') { const r = await w.go('password', { username, password }); assert.equal(r.status, 200); return r.body.user.session; }
+async function enrol(w, session, phone, extra = {}) {
+  const b = await w.go('register_begin', { session, ...extra }); if (b.status !== 200) return b;
+  return w.go('register_finish', { session, credential: phone.create(b.body.options.challenge), method: 'Face ID', label: 'iPhone' });
+}
+const beginLogin = async (w) => (await w.go('login_begin', {})).body.options.challenge;
+
+const tests = {
+  async 'password signs in, never answers with the password, and a wrong one is refused'() {
+    const w = world(); const r = await w.go('password', { username: ' Lisa ', password: 'l-pass' });
+    assert.equal(r.body.user.id, 'USR-003'); assert.equal(r.body.token.access_token, 'jwt-for-USR-003'); assert(!JSON.stringify(r).includes('l-pass'));
+    assert.equal((await w.go('password', { username: 'lisa', password: 'x' })).body.code, 'wrong'); assert.equal((await w.go('password', { username: { a: 1 }, password: 'x' })).status, 400);
+  },
+  async 'guessing is stopped, even when the last guess is right, and opens again later'() {
+    const w = world(); for (let i = 0; i < 10; i++) await w.go('password', { username: 'lisa', password: 'g' + i });
+    assert.equal((await w.go('password', { username: 'lisa', password: 'l-pass' })).status, 429);
+    assert.equal((await w.go('password', { username: 'master', password: 'm-pass' })).status, 200);
+    wait(w, 601); assert.equal((await w.go('password', { username: 'lisa', password: 'l-pass' })).status, 200);
+    const w2 = world(); for (let i = 0; i < 40; i++) await w2.go('password', { username: 'lisa', password: 'g' }, 'ip' + i);
+    assert.equal((await w2.go('password', { username: 'lisa', password: 'l-pass' }, 'other')).status, 429);
+  },
+  async 'a signed-in tab keeps its session and gets a token; a dead session does not'() {
+    const w = world(), s = await signIn(w); const r = await w.go('session', { session: s });
+    assert.equal(r.body.token.access_token, 'jwt-for-USR-003'); assert(!('session_age' in r.body.user));
+    await w.go('signout', { session: s }); const d = await w.go('session', { session: s }); assert.equal(d.status, 401); assert.equal(d.body.code, 'signin');
+    assert.equal((await w.go('session', {})).status, 401);
+  },
+  async 'a passkey signs in only its own account, for every kind of key'() {
+    for (const kind of Object.keys(KEYS)) {
+      const w = world(), p = new Phone(kind); const r = await enrol(w, await signIn(w), p);
+      assert.equal(r.status, 200, kind); assert.equal(r.body.passkeys[0].method, 'Face ID'); assert.equal(r.body.passkeys[0].provider, 'iCloud Keychain');
+      assert.deepEqual(w.t.mw_passkeys[0].transports, ['internal', 'hybrid']); assert(!JSON.stringify(r.body).includes(w.t.mw_passkeys[0].public_key));
+      const l = await w.go('login_finish', { credential: p.get(await beginLogin(w)), user_id: 'USR-000' });
+      assert.equal(l.status, 200, kind); assert.equal(l.body.user.id, 'USR-003'); assert.match(l.body.user.session, /^[0-9a-f]{64}$/);
+    }
+  },
+  async 'a challenge works once, for five minutes, for one purpose'() {
+    const w = world(), p = new Phone(), s = await signIn(w); await enrol(w, s, p);
+    const c = await beginLogin(w), a = p.get(c); assert.equal((await w.go('login_finish', { credential: a })).status, 200); assert.equal((await w.go('login_finish', { credential: a })).body.code, 'expired');
+    const late = await beginLogin(w); wait(w, 301); assert.equal((await w.go('login_finish', { credential: p.get(late) })).body.code, 'expired');
+    const v = (await w.go('verify_begin', { session: s })).body.options.challenge; assert.equal((await w.go('login_finish', { credential: p.get(v) })).body.code, 'expired');
+    assert.equal((await w.go('login_finish', { credential: p.get(b64u(u8(randomBytes(32)))) })).body.code, 'expired');
+    assert(!JSON.stringify(w.t.mw_passkey_challenges).includes(v), 'challenges are stored as hashes');
+  },
+  async 'another site, another key, no face check or a forged signature is refused'() {
+    const w = world(), p = new Phone(), q = new Phone(); await enrol(w, await signIn(w), p); await enrol(w, await signIn(w, 'master', 'm-pass'), q);
+    const tryIt = async (o, who = p) => (await w.go('login_finish', { credential: who.get(await beginLogin(w), o) })).status;
+    assert.equal(await tryIt({ origin: 'https://midwestaios.com.evil.io' }), 400); assert.equal(await tryIt({ rp: 'evil.io' }), 401);
+    assert.equal(await tryIt({ flags: 0x19 }), 400); assert.equal(await tryIt({ signer: q }), 401); assert.equal(await tryIt({ type: 'webauthn.create' }), 400);
+    assert.equal(await tryIt({}, new Phone()), 404); assert.equal(await tryIt({}), 200);
+  },
+  async 'a copied key is caught by its counter'() {
+    const w = world(), p = new Phone('es256', { count: 5 }); await enrol(w, await signIn(w), p);
+    assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 401); p.count = 6;
+    assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 200); p.count = 0;
+    assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 401);
+  },
+  async 'adding a passkey needs a recent sign-in, the password, or a passkey already here'() {
+    const w = world(), s = await signIn(w), p = new Phone(); wait(w, RECENT_SIGNIN_S + 1);
+    const r = await enrol(w, s, p); assert.equal(r.status, 403); assert.equal(r.body.code, 'confirm');
+    assert.equal((await enrol(w, s, p, { password: 'm-pass' })).body.code, 'wrong'); assert.equal((await enrol(w, s, p, { password: 'l-pass' })).status, 200);
+    const proof = p.get((await w.go('verify_begin', { session: s })).body.options.challenge); assert.equal((await enrol(w, s, new Phone(), { proof })).status, 200);
+    const master = await signIn(w, 'master', 'm-pass'); wait(w, RECENT_SIGNIN_S + 1);
+    const other = p.get((await w.go('verify_begin', { session: s })).body.options.challenge); assert.equal((await enrol(w, master, new Phone(), { proof: other })).status, 403);
+    const q = new Phone(); await enrol(w, master, q, { password: 'm-pass' }); const mine = (await w.go('verify_begin', { session: master })).body.options.challenge;
+    assert.equal((await enrol(w, master, new Phone(), { proof: p.get(mine) })).status, 403, 'a colleague\'s passkey does not vouch for me');
+  },
+  async 'one person cannot finish another person\'s setup or remove their passkey'() {
+    const w = world(), a = await signIn(w), b = await signIn(w, 'master', 'm-pass'), p = new Phone();
+    const c = (await w.go('register_begin', { session: a })).body.options.challenge; assert.equal((await w.go('register_finish', { session: b, credential: p.create(c) })).body.code, 'expired');
+    await enrol(w, a, p); const id = w.t.mw_passkeys[0].id; assert.equal((await enrol(w, b, p)).status, 409);
+    await w.go('remove', { session: b, id, password: 'm-pass' }); assert.equal(w.t.mw_passkeys.length, 1);
+    assert.equal((await w.go('remove', { session: a, id })).status, 403); assert.equal((await w.go('remove', { session: a, id, password: 'l-pass' })).body.passkeys.length, 0);
+    assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 404);
+  },
+  async 'a passkey made for another site or without a face check is not saved'() {
+    const w = world(), s = await signIn(w), p = new Phone();
+    for (const o of [{ origin: 'https://evil.io' }, { rp: 'evil.io' }, { flags: 0x59 }]) { const c = (await w.go('register_begin', { session: s })).body.options.challenge; assert((await w.go('register_finish', { session: s, credential: p.create(c, o) })).status >= 400); }
+    assert.equal(w.t.mw_passkeys.length, 0);
+  },
+  async 'Google sign-in works for a linked person only; the server login needs Vercel\'s own token'() {
+    const w = world(), k = generateKeyPairSync('rsa', { modulusLength: 2048 }), jwk = { ...k.publicKey.export({ format: 'jwk' }), kid: 'k1' };
+    w.jwks['https://clerk.midwestaios.com/.well-known/jwks.json'] = { keys: [jwk] }; w.jwks['https://oidc.vercel.com/team/.well-known/jwks'] = { keys: [jwk] };
+    const jwt = (body, key = k.privateKey, alg = 'RS256') => { const h = Buffer.from(JSON.stringify({ alg, kid: 'k1' })).toString('base64url') + '.' + Buffer.from(JSON.stringify({ exp: w.clock / 1000 + 60, ...body })).toString('base64url'); return h + '.' + nodeSign('sha256', Buffer.from(h), key).toString('base64url'); };
+    const C = { iss: 'https://clerk.midwestaios.com', sub: 'user_j', azp: 'https://midwestaios.com' }, clerk = async (b, ...x) => (await w.go('clerk', { token: jwt({ ...C, ...b }, ...x) })).status;
+    assert.equal(await clerk({}), 200); assert.equal(await clerk({ sub: 'user_new' }), 403); assert.equal(await clerk({ iss: 'https://evil.io' }), 401); assert.equal(await clerk({ azp: 'https://evil.io' }), 401); assert.equal(await clerk({ exp: 1 }), 401);
+    assert.equal(await clerk({}, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey), 401); assert.equal(await clerk({}, k.privateKey, 'none'), 401); assert(!w.fetched.some((x) => x.includes('evil')));
+    const V = { iss: 'https://oidc.vercel.com/team', aud: 'https://vercel.com/team', project_id: 'prj_x', environment: 'production' }, server = async (b) => (await w.go('server', { oidc: jwt({ ...V, ...b }) }));
+    const good = await server({}); assert.equal(good.status, 200); assert.equal(good.body.token.access_token, 'jwt-for-server'); assert(!good.body.user);
+    for (const b of [{ project_id: 'prj_other' }, { environment: 'preview' }, { aud: 'x' }, { iss: 'https://oidc.vercel.com/other' }]) assert.equal((await server(b)).status, 401); assert.equal((await w.go('server', {})).status, 401);
+  },
+  async 'odd signatures and unknown requests are refused, not crashed'() {
+    assert.throws(() => derToRaw(u8([0x30, 2, 2, 0]))); assert.throws(() => derToRaw(u8([0x31, 0])));
+    const w = world(); assert.equal((await w.go('login_finish', {})).status, 400); assert.equal((await w.go('login_finish', { credential: { id: 5, response: null } })).status, 400);
+    assert.equal((await w.go('nope', { session: await signIn(w) })).status, 400); assert.equal((await w.go('status', null)).status, 401);
+  },
+};
+let bad = 0;
+for (const [name, fn] of Object.entries(tests)) { try { await fn(); console.log('PASS ' + name); } catch (e) { bad++; console.log('FAIL ' + name + ' :: ' + (e.stack || e).split('\n').slice(0, 3).join(' | ')); } }
+if (bad) process.exit(1);
+console.log('Sign-in service: ' + Object.keys(tests).length + ' checks pass.');
