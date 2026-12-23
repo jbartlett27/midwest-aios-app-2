@@ -11,6 +11,8 @@ import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadine
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
+import { openStaffLinks } from "./staffFiles.js";
+openStaffLinks();
 import { PasskeyButton, SecondStep, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
 window._supabase=db;
 // Canonical-domain guard. This repo auto-deploys to more than one Vercel project,

@@ -13,6 +13,8 @@ import { ingestCatalog as ciIngest, normalizeCatalogEdition as ciEdition, fetchC
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch } from './session.js';
+import { fetchFile } from './staffFiles.js';
+import { StaffFile } from './StaffFile.jsx';
 import { ResetPasskey } from './passkeys.jsx';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
@@ -1770,7 +1772,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
   const _bkAdminErr=()=>_bkRole==='admin'?null:{error:'Only an admin can use the Financials tools.'};
   // Files tab: the newest version of every stored file, and the searchable index of the QuickBooks spreadsheets among them.
   const _qbFiles=()=>(customSops||[]).filter(x=>x&&x.cat==='File').map(x=>{try{const d=JSON.parse(x.content);return d&&typeof d==='object'&&!Array.isArray(d)?{id:x.id,...d}:null}catch{return null}}).filter(Boolean);
-  const _qbIndex=()=>buildFileIndex(_qbFiles(),{importXlsx:()=>import('xlsx'),fetchImpl:(u)=>fetch(u)});
+  const _qbIndex=()=>buildFileIndex(_qbFiles(),{importXlsx:()=>import('xlsx'),fetchImpl:(u)=>fetchFile(u)});
   // Vendor catalogues (Vendor page and Brain): the file each VendorCatalog row points at. A priced catalogue is kept from the sales role.
   const _vcRecs=()=>catalogRecords(customSops);
   const _vcPick=async(vendor)=>{const recs=_vcRecs();if(!recs.length)return {error:'No vendor catalogues are loaded yet.'};const q=String(vendor==null?'':vendor).trim().toLowerCase();let m=recs;if(q){const exactId=recs.filter(r=>String(r.id).toLowerCase()===q);m=exactId.length?exactId:recs.filter(r=>String(r.vendorId||'').toLowerCase()===q||String(r.vendorName||'').toLowerCase().includes(q)||String(r.title||'').toLowerCase().includes(q));if(!m.length)return {error:'No catalogue matches "'+vendor+'". Loaded: '+recs.map(r=>r.vendorName).join(', ')+'.'}}if(m.length>1&&m.every(r=>r.vendorId===m[0].vendorId))m=m.slice().sort((a,b)=>String(b.edition||'').localeCompare(String(a.edition||'')));else if(m.length>1)return {error:'More than one catalogue is loaded. Say which vendor: '+m.map(r=>r.vendorName).join(', ')+'.'};try{return {rec:m[0],cat:await vcLoad(m[0],{fetchImpl:(u)=>fetch(u)})}}catch(e){return {error:'Could not open the '+m[0].vendorName+' catalogue file ('+((e&&e.message)||'error')+'). Try again in a moment.'}}};
@@ -2707,13 +2709,13 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           if(!input.file_url)return{error:"file_url required"};
           const ft=(input.file_type||"").toLowerCase();
           if(ft==="csv"||ft==="json"){
-            const resp=await fetch(input.file_url);if(!resp.ok)return{error:"Could not fetch file"};
+            const resp=await fetchFile(input.file_url);if(!resp.ok)return{error:"Could not fetch file"};
             const text=await resp.text();
             if(ft==="json"){try{return{success:true,message:"Parsed JSON:\n"+JSON.stringify(JSON.parse(text),null,2).slice(0,3000)}}catch(e2){return{error:"Invalid JSON"}}}
             const rows=text.split("\n").filter(r=>r.trim());
             return{success:true,message:"CSV: "+rows.length+" rows. Header: "+rows[0]+"\nFirst 20:\n"+rows.slice(0,21).join("\n").slice(0,3000)};
           }
-          const resp=await fetch(input.file_url);if(!resp.ok)return{error:"Could not fetch file"};
+          const resp=await fetchFile(input.file_url);if(!resp.ok)return{error:"Could not fetch file"};
           const blob=await resp.blob();const reader=new FileReader();
           const base64=await new Promise((res,rej)=>{reader.onload=()=>res(reader.result.split(",")[1]);reader.onerror=rej;reader.readAsDataURL(blob)});
           const sr=await authFetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image_data:base64,media_type:blob.type||"application/pdf",scan_type:input.scan_type||"general",extra_context:input.extra_context||""})});
@@ -3606,7 +3608,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         if (isSpreadsheetFile(f)) return {error: '"'+nm+'" is a spreadsheet. Search inside it with search_file_records instead of loading it.'};
         if (!f.url) return {error: '"'+nm+'" has no stored copy to load.'};
         if ((f.size||0) > 15*1024*1024) return {error: '"'+nm+'" is over 15 MB, which is too large to load into the chat.'};
-        const resp = await fetch(f.url);
+        const resp = await fetchFile(f.url);
         if (!resp.ok) return {error: 'Could not fetch "'+nm+'" from storage (HTTP '+resp.status+').'};
         const blob = await resp.blob();
         const ty = String(f.type||'').toLowerCase(), ext = nm.includes('.') ? nm.split('.').pop().toLowerCase() : '';
@@ -3771,7 +3773,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           let fileName = input.file_name || 'attachment-'+Date.now()+'.pdf';
           const contentType = input.content_type || 'application/pdf';
           if (input.file_url) {
-            const resp = await fetch(input.file_url);
+            const resp = await fetchFile(input.file_url);
             if (!resp.ok) return {error: 'Failed to fetch file: HTTP '+resp.status};
             const blob = await resp.blob();
             file = new File([blob], fileName, {type: contentType});
@@ -5935,7 +5937,7 @@ function FilesPage({customSops,addSop,deleteSop,notify,currentUser,setPage,setPe
   useEffect(()=>{
     if(!recOpen||!_isAdmin)return;
     let live=true;setRecState('loading');
-    buildFileIndex(allFiles,{importXlsx:()=>import('xlsx'),fetchImpl:(u)=>fetch(u)}).then(ix=>{if(live){setRecIdx(ix);setRecState('ready')}}).catch(()=>{if(live)setRecState('error')});
+    buildFileIndex(allFiles,{importXlsx:()=>import('xlsx'),fetchImpl:(u)=>fetchFile(u)}).then(ix=>{if(live){setRecIdx(ix);setRecState('ready')}}).catch(()=>{if(live)setRecState('error')});
     return()=>{live=false};
   },[recOpen,_recSig,_isAdmin]);
   const recResult=recIdx&&recQuery.trim()?quickSearch(recIdx,recQuery,recKind||undefined,50):null;
@@ -6036,7 +6038,7 @@ function FilesPage({customSops,addSop,deleteSop,notify,currentUser,setPage,setPe
     setLoadingBrainFile(f.id);
     try{
       // Fetch the file
-      const r=await fetch(f.url);
+      const r=await fetchFile(f.url);
       if(!r.ok)throw new Error('Could not fetch file from storage');
       const blob=await r.blob();
       const isDoc=isPdf(f.type,f.name)||isImage(f.type,f.name);
@@ -6371,8 +6373,8 @@ function FilesPage({customSops,addSop,deleteSop,notify,currentUser,setPage,setPe
           <button onClick={()=>setPreviewFile(null)} style={{background:'none',border:'1px solid #1a1a1a',color:'#737373',cursor:'pointer',fontSize:11,fontFamily:'inherit',padding:'6px 12px',borderRadius:6}}>Close</button>
         </div>
         <div style={{flex:1,overflow:'auto',background:'#000'}}>
-          {isImage(previewFile.type,previewFile.name)?<img src={previewFile.url} alt={previewFile.name} style={{display:'block',maxWidth:'100%',margin:'0 auto'}}/>:
-           isPdf(previewFile.type,previewFile.name)?<iframe src={previewFile.url} style={{width:'100%',height:'70vh',border:'none',background:'#fff'}} title={previewFile.name}/>:
+          {isImage(previewFile.type,previewFile.name)?<StaffFile as="img" url={previewFile.url} alt={previewFile.name} style={{display:'block',maxWidth:'100%',margin:'0 auto'}}/>:
+           isPdf(previewFile.type,previewFile.name)?<StaffFile as="iframe" url={previewFile.url} style={{width:'100%',height:'70vh',border:'none',background:'#fff'}} title={previewFile.name}/>:
            <div style={{padding:40,textAlign:'center',color:'#737373'}}>
              <I n="file" s={32} color="#333"/>
              <div style={{fontSize:13,marginTop:12}}>Preview not available for this file type</div>

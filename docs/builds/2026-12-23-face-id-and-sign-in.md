@@ -43,3 +43,29 @@ Working with it
 - Lost device: an admin opens Users & Permissions, Edit, "Reset Face ID or Touch ID". That needs the admin's own passkey, takes the person's passkeys away, and signs them out everywhere. The master login (`USR-000`) can only be reset in the database: `select public.mw_passkey_reset('USR-000');`
 - Not covered: the Claude connector's own authorize page has its access code and takes no passkey.
 - Release order: migration `20261223070000`, then the app, then the `mw-auth` function.
+
+## The DYFRENT key on the seals (same day)
+
+- Every 13 minutes the five strand heads become one hash, and DYFRENT signs it (`mw-braid-sign` job, `supabase/functions/mw-witness`, migration `20261223210000`). The signed line is kept in `mw_braid.signed` and sealed onto the strands too.
+- DYFRENT's own hash is SHA-256 underneath. The key is what is new: it signs with DYFRENT's clock and exists only on DYFRENT's servers. So someone who owns the whole Midwest database can no longer change a record and quietly work out the seals again: they cannot make DYFRENT's signatures for the past. Every older seal still checks.
+- Only a hash leaves Midwest. No records, no names. Midwest holds no secret for this, only DYFRENT's public key, pinned in `mw-witness/core.js` and checked before a line is kept.
+- If DYFRENT cannot be reached, nothing in Midwest stops. The seals carry on and the next turn signs again.
+- See the last one: `select id, at, line from mw_braid.signed order by id desc limit 1;`
+- If DYFRENT changes its key: add the new public key from `https://www.dyfrent.app/.well-known/dyfrent-proof-keys.json` to `KEYS` in `core.js`, keep the old one so old lines still check, and redeploy with JWT checking off (the function takes no input and the database limits it to once in 10 minutes).
+- Turn it off: `select cron.unschedule('mw-braid-sign');` or `docs/builds/rollback/20261223210000_braid_dyfrent_key_rollback.sql`.
+- The API refuses an UPDATE with no WHERE, inside functions too (`safeupdate`). Test anything called through the API with that in mind.
+
+The first signed line, kept here so it also exists outside the database (it covers the first 10,750 events):
+
+`dyf1::9e91cb2e5dd29c244e7a1a89ba21d7507f4c4fa6a115a477551117a8773d6de6?t=2026-12-23T21:02:19.139Z&in=text&of=c2390e9ecd91b66a84257c93d35cf428fc0ed2041dcc0ebfee2c13863d798245&presence=no&sig=tYj6gJkv2lh4iVgxNjo99Ki0xP07pSvcIGE9aehKi363zElO1qJJ5KEbPE0vDVmebgTsdZiAMGuknJN212BfCA`
+
+What it is not: encryption. The owner of the database can still read it, and could wipe it, but not change it without it showing.
+
+## Uploaded files are private (same day)
+
+- Invoices, payment papers, credits, receipts, attached bills and the Files tab live in the private `staff-files` bucket. A copied address opens nothing. The app asks for a link as the signed-in person, and that link works for ten minutes. Code: `src/staffFiles.js`.
+- Addresses saved before the change still work inside the app: it reads the path from them and looks in the private bucket.
+- `vendor-invoices` stays public and now takes only `catalogs/` and `planner/`, because the planner and customers open those without a sign-in.
+- Any new code that reads a saved file uses `fetchFile` or `openableUrl`, and `<StaffFile>` to show one. An ordinary link works by itself.
+- The Claude connector may still show a saved address. It opens in the app, not from the chat.
+- Order: `20261223220000`, the app, `mw-move-files` once, `20261223230000`. The list from before the move is in `mw_private.file_move_list`.
