@@ -16,6 +16,8 @@ const M=[
  ['the card leaves once a passkey is there','src/passkeys.jsx','|| passkeys.length) return null;',') return null;'],
  ['closing the card leaves the row','src/passkeys.jsx','{card && <Dialog','{true && <Dialog'],
  ['an old device needs the password first','src/passkeys.jsx',"if (r.confirm) setConfirm(true);",""],
+ ['a late check is not called whole','src/passkeys.jsx','late = mins > 45','late = false'],
+ ['a broken seal is not called whole','src/passkeys.jsx',"s.ok ? 'All whole'","true ? 'All whole'"],
  ['live tables join as the person','src/supabase.js','table }] }, access_token: jwt }','table }] } }'],
  ['a renewed login reaches the open line','src/supabase.js',"event: 'access_token'","event: 'x'"],
  ['signing out closes the line for good','src/supabase.js','setTimeout(() => { if (this.wanted) this.connect(); }, 3000);','setTimeout(() => this.connect(), 3000);'],
@@ -80,9 +82,9 @@ const S=require('./sign-in-bundle.cjs');
 }
 // 4. The screens.
 {const React=require('react'),{act}=React,{createRoot}=require('react-dom/client');const {PasskeySetup,PasskeyButton,PasskeyManager,usePasskeys}=S.pk;
- window.PublicKeyCredential=function(){};Object.defineProperty(window.navigator,'userAgent',{value:'Macintosh; Intel Mac OS X',configurable:true});const buf=s=>new TextEncoder().encode(s).buffer;let ops=[],have=[],old=false,cancel=false;
+ window.PublicKeyCredential=function(){};Object.defineProperty(window.navigator,'userAgent',{value:'Macintosh; Intel Mac OS X',configurable:true});const buf=s=>new TextEncoder().encode(s).buffer;let ops=[],have=[],old=false,cancel=false,seal=null;
  Object.defineProperty(window.navigator,'credentials',{value:{create:async()=>{if(cancel)throw Object.assign(new Error(),{name:'NotAllowedError'});return{id:'cred',response:{clientDataJSON:buf('c'),attestationObject:buf('a'),getTransports:()=>['internal']}}},get:async()=>{if(cancel)throw Object.assign(new Error(),{name:'NotAllowedError'});return{id:'cred',response:{clientDataJSON:buf('c'),authenticatorData:buf('a'),signature:buf('s')}}}},configurable:true});
- globalThis.fetch=async(url,o)=>{const b=JSON.parse(o.body);ops.push(b);const O={challenge:'AAAA',user:{id:'AAAA'},excludeCredentials:[]};
+ globalThis.fetch=async(url,o)=>{if(url.endsWith('/rpc/mw_braid_status')){assert.match(o.headers.Authorization,/^Bearer h\./);return json(200,seal)}const b=JSON.parse(o.body);ops.push(b);const O={challenge:'AAAA',user:{id:'AAAA'},excludeCredentials:[]};
   if(b.op==='status')return json(200,{ok:true,passkeys:have});if(b.op==='register_begin')return old&&b.password!=='pw'?json(403,{ok:false,code:b.password?'wrong':'confirm'}):json(200,{ok:true,options:O});
   if(b.op==='register_finish'){have=[{id:'cred',label:'Mac',method:'Touch ID',createdAt:'2026-12-23'}];return json(200,{ok:true,passkeys:have})}if(b.op==='remove'){if(b.password!=='pw')return json(403,{ok:false,code:'wrong'});have=[];return json(200,{ok:true,passkeys:have})}
   if(b.op==='login_begin')return json(200,{ok:true,options:O});if(b.op==='login_finish')return json(200,{ok:true,user:{id:'U',session:'s9'},token:{access_token:jwt(1)}});return json(400,{ok:false})};
@@ -97,6 +99,8 @@ const S=require('./sign-in-bundle.cjs');
  await type('mw-pk-pw','pw');await click('Set up Touch ID');assert.match(document.querySelector('[role=status]').textContent,/You are set/);assert.ok(!btn('Finish your setup'),'gone once it is set up');assert.equal(ops.find(o=>o.op==='register_finish').method,'Touch ID');
  await act(async()=>root.unmount());root=createRoot(document.getElementById('root'));sessionStorage.removeItem('mw_passkey_later:U');await show(React.createElement(App));assert.ok(!document.querySelector('[role=dialog]')&&!btn('Finish your setup'),'and it stays gone next time');
  await click('Your sign-in and passkeys');assert.match(document.querySelector('[role=dialog]').textContent,/Mac >> Touch ID/);await click('Remove');await type('mw-pk-rm','pw');await click('Remove this passkey');await click('Close');assert.ok(btn('Finish your setup'),'a removed passkey brings the setup row back');
+ const look=async(ok,ago,trouble=[])=>{seal=ok===null?null:{ok,at:new Date(Date.now()-ago*60000).toISOString(),strands:[1,1,1,1,ok?1:0].map(w=>({seals:9,whole:!!w})),records:10709,keys:8,people:8,trouble};await click('Your sign-in and passkeys');const t=document.querySelector('[role=dialog]').textContent;await click('Close');return t};
+ assert.ok(!/Database seal/.test(await look(null)),'only an admin sees the seal');assert.match(await look(true,3),/All whole.*10,709 records on five strands, last checked 3 min ago\. 8 of 8 sign-ins remembered/);assert.match(await look(false,3,['users']),/Needs a look.*in users/);assert.match(await look(true,90),/Check is late/);
  let got=null,err=null;await show(React.createElement(PasskeyButton,{onUser:u=>{got=u},onError:e=>{err=e}}));await click('Sign in with Touch ID');assert.deepEqual([got.id,err,S.savedUser().session],['U','','s9'],'one touch signs in');assert.equal(ops.at(-1).username,undefined);
  cancel=true;got=null;await click('Sign in with Touch ID');assert.deepEqual([got,err],[null,'']);delete window.PublicKeyCredential;await show(React.createElement(PasskeyButton,{onUser(){},onError(){}}));assert.equal(document.getElementById('root').textContent,'','a browser without passkeys sees the password form only');
  await act(async()=>root.unmount());}

@@ -4,11 +4,12 @@
 //   PasskeySetup    for each person until they have one: a card that pops up after signing in, and a "Finish setup" row at
 //                   the top of every page that opens and closes. Both are gone for good once a passkey is set up.
 //   PasskeyManager  the key button in the top bar: this person's passkeys, add another device, remove a lost one
+//   DatabaseSeal    under that list, for admins: is every record still as it was sealed, and is every key remembered
 //
 // The passkey is made and kept by the person's own device (iCloud Keychain, Google, Windows Hello). Midwest keeps a public
 // key only. The username and password keep working, so losing a phone never locks anyone out.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { authCall, openSession, sessionToken } from './session.js';
+import { SB, authCall, authFetch, openSession, sessionToken } from './session.js';
 
 const TEAL = '#2dd4bf', FONT = "'Satoshi',sans-serif";
 const LATER_KEY = 'mw_passkey_later';   // + person: the card was closed on this tab
@@ -166,6 +167,22 @@ export function PasskeySetup({ user, passkeys, setPasskeys }) {
   </>;
 }
 
+// Only the database knows who is an admin: everyone else gets no answer here and sees nothing.
+function DatabaseSeal() {
+  const [s, setS] = useState(null);
+  useEffect(() => { let on = true;
+    authFetch(SB + '/rest/v1/rpc/mw_braid_status', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then((r) => (r.ok ? r.json() : null)).then((v) => { if (on && v && Array.isArray(v.strands)) setS(v); }).catch(() => {});
+    return () => { on = false; }; }, []);
+  if (!s) return null;
+  const mins = Math.max(0, Math.round((Date.now() - new Date(s.at).getTime()) / 60000)), late = mins > 45, good = s.ok && !late;
+  return <section aria-label="Database seal" style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.07)' }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 14, fontWeight: 600 }}><span>Database seal</span><span style={{ color: good ? TEAL : '#f87171' }}>{late ? 'Check is late' : s.ok ? 'All whole' : 'Needs a look'}</span></div>
+    <div aria-hidden="true" style={{ display: 'flex', gap: 4, margin: '12px 0' }}>{s.strands.map((x, i) => <span key={i} style={{ flex: 1, height: 4, borderRadius: 2, background: x.whole ? TEAL : '#f87171' }} />)}</div>
+    <div style={{ fontSize: 12, lineHeight: 1.6, color: '#8a8a8a' }}>{Number(s.records || 0).toLocaleString()} records on five strands, last checked {mins < 1 ? 'just now' : mins + ' min ago'}. {s.keys} of {s.people} sign-ins remembered.{s.ok ? '' : ' Something was changed outside the app' + (s.trouble.length ? ' in ' + s.trouble.join(', ') : '') + '. Tell J.'}</div>
+  </section>;
+}
+
 const day = (s) => { try { return new Date(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch (e) { return ''; } };
 export function PasskeyManager({ passkeys, setPasskeys }) {
   const [open, setOpen] = useState(false), [gone, setGone] = useState(''), [pw, setPw] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
@@ -187,6 +204,7 @@ export function PasskeyManager({ passkeys, setPasskeys }) {
         {gone === p.id && <form onSubmit={drop} style={{ marginTop: 12 }}><label htmlFor="mw-pk-rm" style={{ display: 'block', fontSize: 13, color: '#c4c4c4', marginBottom: 6 }}>Enter your Midwest password to remove it</label><input id="mw-pk-rm" type="password" autoFocus autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} style={INPUT} /><button type="submit" disabled={busy || !pw} style={{ ...QUIET, width: '100%', marginTop: 10, borderColor: 'rgba(248,113,113,0.5)', color: '#f87171', opacity: busy || !pw ? 0.6 : 1 }}>Remove this passkey</button><Alert>{err}</Alert></form>}
       </div>)}
       <div style={{ marginTop: 18 }}><AddPasskey first={!passkeys.length} onDone={setPasskeys} label={passkeys.length ? 'Add this device' : ''} /></div>
+      <DatabaseSeal />
       <button type="button" onClick={() => { setOpen(false); setGone(''); setErr(''); }} style={{ ...QUIET, width: '100%', marginTop: 10, border: 'none' }}>Close</button>
     </Dialog>}
   </>;
