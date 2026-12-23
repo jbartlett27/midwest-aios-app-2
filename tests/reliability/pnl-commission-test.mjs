@@ -105,6 +105,6 @@ const box = document.querySelector('input[placeholder]:not([type=file])'); await
 const res = bodies.flatMap((b) => b.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : []).filter((c) => c.type === 'tool_result')))[0];
 assert.ok(res && !res.is_error, 'the Brain ran the P&L');
 assert.match(res.content, /\| Net income \| \$2,000\.00 \|/, 'the Brain gives the same net income as the page');
-assert.match(res.content, /Expense: CGS Commissions \| \$400\.00/); assert.doesNotMatch(res.content, /\| Commissions \|/, 'the Brain has no calculated commission line');
+assert.match(res.content, /Expense: 50000 Cost of Goods Sold:CGS Commissions \| \$400\.00/); assert.doesNotMatch(res.content, /\| Commissions \|/, 'the Brain has no calculated commission line');
 await act(async () => root.unmount()); dom.window.close();
 console.log('PASS Brain P&L matches the page');

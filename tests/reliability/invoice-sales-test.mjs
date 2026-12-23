@@ -163,6 +163,7 @@ assert.match(text(), /#10001 Job A001/); assert.doesNotMatch(text().split('COST 
 assert.match(text(), /Sales with no invoice date on file1 invoice.{0,12}\$450/, 'undated invoices are visible, not dropped');
 assert.match(text(), /42400 Commission Income/, 'other income still counts');
 assert.doesNotMatch(text(), /Revenue - Product Sales/, 'the deposit is not a second sale');
+assert.equal([...document.querySelectorAll('span')].filter((e) => e.textContent === '40000 Sales').length, 1, 'a deposit does not come back as a second 40000 Sales line');
 assert.match(text(), /1 customer deposit totaling \$7,000(?:\.00)? applied to Accounts Receivable/, 'the page says where the deposit went');
 assert.match(text(), /Invoice #10005 .{0,60}counted once/); assert.match(text(), /Furnishings Sold1 bill.{0,12}\$600/, 'cost is the vendor bill, by bill date');
 assert.doesNotMatch(text(), /Job costs still follow/, 'the old cost note is gone');
