@@ -1,0 +1,72 @@
+import { isBusinessDate } from './businessDate.js';
+import { resolveInvoiceDates } from './invoiceDates.js';
+
+// P&L Sales (Dec 23 2026): the invoices, by invoice date, the way QuickBooks counts a sale.
+// A customer deposit is a payment against Accounts Receivable, never a second sale.
+export const SALES_LABEL = '40000 Sales';
+export const UNDATED_SALES_LABEL = 'Sales with no invoice date on file';
+const DEPOSIT_CATEGORIES = new Set(['Revenue - Product Sales', SALES_LABEL]);
+export const isCustomerDeposit = (t) => !!t && t.type === 'revenue' && DEPOSIT_CATEGORIES.has(t.category);
+
+const tail = (v) => String(v || '').replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
+const num = (v) => Number(v) || 0;
+const cents = (v) => Math.round(num(v) * 100) / 100;
+const NOT_ISSUED = new Set(['', 'new', 'drafted', 'void', 'deleted']);
+const lineKey = (r) => (Array.isArray(r.lines) && r.lines.length ? JSON.stringify(r.lines.map((l) => [l.lineItemId || l.description || '', num(l.qty), num(l.unitPrice)])) : '');
+
+// Every issued invoice, whatever its date. The register (sops cat "Invoice") is the record. A job
+// invoiced before the register existed has one invoice, its invoice document, for the job total.
+// date is '' when no invoice date is on file; the caller never guesses one into Sales.
+export function issuedInvoices({ jobs, allJobs, lineItems, records, statuses, amountOf, getJobFinancials }) {
+  const jobById = new Map((jobs || []).map((j) => [j.id, j]));
+  const known = new Set((allJobs || jobs || []).map((j) => j.id));
+  const seesAll = jobById.size === known.size;
+  const invoices = [], duplicates = [], byJob = new Map();
+  for (const r of records || []) {
+    const job = jobById.get(r.jobId);
+    // An invoice whose job was deleted is still a sale, but only for someone who sees every job.
+    if (r.void === true || (!job && (known.has(r.jobId) || !seesAll))) continue;
+    if (!byJob.has(r.jobId)) byJob.set(r.jobId, []);
+    const date = resolveInvoiceDates({ invoiceNum: r.invoiceNum, docNum: r.docNum, record: r }, statuses, job?.terms, '').date;
+    byJob.get(r.jobId).push({ key: r.sopId || r.id, invoiceNum: r.invoiceNum || '', job, jobId: r.jobId, name: job?.name || r.jobName || '', date, amount: cents(amountOf(r)), lines: lineKey(r) });
+  }
+  for (const [jobId, list] of byJob) {
+    // The same invoice filed under two numbers: same job, date and lines, and together more than
+    // the whole job is worth. Counted once and reported, so real repeat invoices still count.
+    const worth = num(jobById.has(jobId) ? getJobFinancials(jobId)?.totalRevenue : 0);
+    let filed = list.reduce((s, x) => s + x.amount, 0);
+    const seen = new Set();
+    for (const inv of list) {
+      const same = inv.date + '|' + inv.lines;
+      if (inv.lines && seen.has(same) && worth > 0 && filed > worth + 0.5) { duplicates.push(inv); filed -= inv.amount; continue; }
+      seen.add(same); invoices.push(inv);
+    }
+  }
+  const itemsByJob = new Map();
+  for (const i of lineItems || []) { if (!itemsByJob.has(i.jobId)) itemsByJob.set(i.jobId, []); itemsByJob.get(i.jobId).push(i); }
+  for (const job of jobs || []) {
+    if (byJob.has(job.id)) continue;
+    const docNum = 'INV-' + tail(job.id) + '-' + tail(job.customer);
+    const raw = statuses?.[docNum];
+    const status = raw && typeof raw === 'object' ? raw.status : raw;
+    const items = itemsByJob.get(job.id) || [];
+    const issued = !NOT_ISSUED.has(String(status || '')) || items.some((i) => num(i.qtyInvoiced) > 0) || job.paymentStatus === 'paid' || job.paymentStatus === 'partial';
+    const amount = cents(getJobFinancials(job.id)?.totalRevenue);
+    if (!issued || Math.abs(amount) < 0.005) continue;
+    const date = [statuses?.[docNum + '__date'], ...items.map((i) => i.invoiceDate).filter(isBusinessDate).sort().reverse()].find(isBusinessDate) || '';
+    invoices.push({ key: 'job:' + job.id, invoiceNum: docNum, job, jobId: job.id, name: job.name || '', date, amount });
+  }
+  return { invoices, duplicates };
+}
+
+// Sales for a period. inRange takes a YYYY-MM-DD string. total is exactly the invoices dated in the
+// period. An invoiced job with no invoice date goes on its own line, under its job report date.
+export function invoiceSales({ inRange, reportDate, ...source }) {
+  const { invoices, duplicates } = issuedInvoices(source);
+  const byDate = (a, b) => String(a.date).localeCompare(String(b.date)) || String(a.invoiceNum).localeCompare(String(b.invoiceNum));
+  const sum = (rows) => cents(rows.reduce((s, r) => s + r.amount, 0));
+  const dated = invoices.filter((i) => i.date && inRange(i.date)).sort(byDate);
+  const undated = invoices.filter((i) => !i.date).map((i) => ({ ...i, date: String((i.job && (reportDate ? reportDate(i.job) : i.job.createdDate)) || '') })).filter((i) => inRange(i.date)).sort(byDate);
+  const invoicedJobs = new Set(invoices.map((i) => i.jobId));
+  return { invoices: dated, total: sum(dated), undated, undatedTotal: sum(undated), duplicates: duplicates.filter((d) => inRange(d.date)), isInvoiced: (jobId) => invoicedJobs.has(jobId) };
+}
