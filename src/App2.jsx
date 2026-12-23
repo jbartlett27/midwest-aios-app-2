@@ -5,6 +5,7 @@ import { poBillAmount } from './poBill.js';
 import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
 import { DOCUMENT_STATUSES_ID, documentStatusChanges, parseDocumentStatuses, readDocumentStatuses } from './documentStatuses.js';
 import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
+import { pnlLineName } from './pnlLabels.js';
 import { buildFileIndex, latestVersions, isSpreadsheetFile, searchRecords, quickSearch, recordsToMarkdown, journalToMarkdown, journalFor, describeSheets, fmtUsd as fiUsd, fmtUs as fiUs, KIND_LABEL as FI_KIND } from './fileIndex.js';
 import { catalogRecords, catalogsForVendor, loadCatalog as vcLoad, searchCatalog as vcSearch, getProduct as vcProduct, getPage as vcPage, overviewMarkdown as vcOverview, profileMarkdown as vcProfile, rowsToMarkdown as vcRows, pageRef as vcPageRef, promptLine as vcPromptLine, pageMarkdown as vcPageCard, _resetCatalogCache as vcReset, pdfLinks as vcPdfLinks, pdfPageUrl as vcPdfPage, pageImageUrl as vcImg } from './vendorCatalog.js';
 import { groundingSources, groundingGaps, groundingNudge, groundingNotice } from './brainGrounding.js';
@@ -1843,7 +1844,8 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     const sales=invoiceSales({jobs,allJobs,lineItems,records:parseInvoiceRecords(customSops),statuses,amountOf:invoiceAmount,getJobFinancials,reportDate:jobReportDate,inRange:(iso)=>_bkIn(parseLocalDate(iso),P)});
     let deposits=0,depositTotal=0;
     const rev={},exp={},bill={};
-    const lab=(c,w)=>c&&c!=='Uncategorized'?c:'Uncategorized '+w;
+    const renamed={};
+    const lab=(c,w)=>{if(!c||c==='Uncategorized')return 'Uncategorized '+w;const n=pnlLineName(c);if(n!==c)renamed[c]=n;return n};
     rows.forEach(t=>{const a=parseFloat(t.amount)||0;if(isCustomerDeposit(t)){deposits++;depositTotal+=a}else if(t.type==='revenue'){const c=lab(t.category,'Revenue');rev[c]=(rev[c]||0)+a}else if(t.type==='expense'){const c=lab(t.category,'Expenses');exp[c]=(exp[c]||0)+a}});
     const liveBills=parseVendorBills(customSops).filter(b=>b.void!==true);
     const booked=bookedEntries(txns.filter(t=>_bkInView(t,v)&&_bkOnPL(t)&&t.type==='expense'),liveBills);
@@ -1853,7 +1855,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     const sum=(o)=>Object.values(o).reduce((a,x)=>a+x,0);
     const manualRev=sum(rev),manualExp=sum(exp),billExp=_bkMoney(sum(bill));
     const totalRev=sales.total+sales.undatedTotal+manualRev,totalCost=furn.total+manualExp+billExp;
-    return {pj,sales,deposits,depositTotal,furn,rev,exp,bill,manualRev,manualExp,billExp,totalRev,totalCost,gross:totalRev-totalCost,net:totalRev-totalCost,view:v.active?v.sel.map(id=>_bkAcctName(id,v.meta)).join(', '):'all accounts except the excluded ones'};
+    return {pj,renamed,sales,deposits,depositTotal,furn,rev,exp,bill,manualRev,manualExp,billExp,totalRev,totalCost,gross:totalRev-totalCost,net:totalRev-totalCost,view:v.active?v.sel.map(id=>_bkAcctName(id,v.meta)).join(', '):'all accounts except the excluded ones'};
   };
   // QuickBooks book balances (Financials >> Balance Sheet): sops BS_BOOK_BALANCES,
   // {lines:{key:{amount,asOf,memo,setAt,setBy}}}, key cash|ar|inventory|ap|commissions or
@@ -2124,6 +2126,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         ord(ex).forEach(([c,v])=>{msg+='| Expense: '+_bkCell(c)+(R.bill[c]&&Math.abs(R.bill[c])>=0.005?' (incl. '+_bkUsd(R.bill[c])+' from vendor bills)':'')+' | '+_bkUsd(v)+' |\n'});
         msg+='| Total costs and expenses | '+_bkUsd(R.totalCost)+' |\n| Gross profit | '+_bkUsd(R.gross)+' |\n| Net income | '+_bkUsd(R.net)+' |\n';
         if(R.deposits)msg+='\n'+R.deposits+' customer deposit'+(R.deposits!==1?'s':'')+' totaling '+_bkUsd(R.depositTotal)+' applied to Accounts Receivable, not counted as income.\n';
+        const own=Object.entries(R.renamed);if(own.length)msg+='\nShown under QuickBooks account names. The entries keep these categories, so use them to list or change transactions: '+own.map(([c,n])=>_bkCell(c)+' (on '+_bkCell(n)+')').join('; ')+'.\n';
         R.sales.duplicates.forEach(d=>{msg+='\nInvoice #'+_bkCell(d.invoiceNum)+' ('+_bkUsd(d.amount)+') repeats another invoice on '+_bkCell(d.name||d.jobId)+' and is counted once.\n'});
         return{success:true,message:msg};
       }

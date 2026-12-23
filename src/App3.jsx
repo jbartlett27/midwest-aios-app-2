@@ -3,6 +3,7 @@ import { poBillAmount } from './poBill.js';
 import { readDocumentStatuses } from './documentStatuses.js';
 import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
 import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
+import { ownAccountName, pnlLineName } from './pnlLabels.js';
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch } from './session.js';
@@ -535,9 +536,10 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     sales.undated.length?_invoiceSub(sales.undated.length)+' totaling '+fmt(sales.undatedTotal)+' with no invoice date, listed apart from '+SALES_LABEL+' under the delivery or job date. Entering the invoice date in Documents moves the amount into '+SALES_LABEL+'.':'',
     ...sales.duplicates.map(d=>'Invoice #'+d.invoiceNum+' ('+fmt(d.amount)+') repeats another invoice on '+(d.name||d.jobId)+' and is counted once.'),
   ].filter(Boolean);
-  const pnlRevCats=(()=>{const m={};filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)&&!isCustomerDeposit(t)).forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Revenue';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
-  const _pnlExpAll=(()=>{const m={};[...filteredManualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)),...billLinesInRange].forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Expenses';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
+  const pnlRevCats=(()=>{const m={};filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)&&!isCustomerDeposit(t)).forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?pnlLineName(t.category):'Uncategorized Revenue';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
+  const _pnlExpAll=(()=>{const m={};[...filteredManualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)),...billLinesInRange].forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?pnlLineName(t.category):'Uncategorized Expenses';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
   // Entries filed under the furnishings category by hand or on a Bills-tab bill join the same line.
+  const _pnlEntrySub=(t)=>[t.date,ownAccountName(t.category)].filter(Boolean).join(' ');
   const pnlExpCats=_pnlExpAll.filter(c=>c.name!==FURNISHINGS_CATEGORY);
   const furnishingsEntries=(_pnlExpAll.find(c=>c.name===FURNISHINGS_CATEGORY)||{txns:[],total:0});
   const furnishingsTotal=furnishings.total+furnishingsEntries.total;
@@ -645,7 +647,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       html+='<tr style="border-bottom:2px solid #222"><td style="padding:10px 0;font-weight:700;font-size:14px">COST OF GOODS SOLD</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px">$'+totalCost.toFixed(2)+'</td></tr>';
       html+=_pdfCat(FURNISHINGS_CATEGORY,furnishingsCount,furnishingsTotal);
       if(pnlOpen['cogs_furn']){furnishings.rows.forEach(r=>{html+=_pdfDet(_furnLabel(r),r.date,r.amount)});furnishingsEntries.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0)});}
-      pnlExpCats.forEach(c=>{html+=_pdfCat(c.name,c.txns.length+' txns',c.total);if(pnlOpen['expc_'+c.name])c.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0)})});
+      pnlExpCats.forEach(c=>{html+=_pdfCat(c.name,c.txns.length+' txns',c.total);if(pnlOpen['expc_'+c.name])c.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',_pnlEntrySub(t),parseFloat(t.amount)||0)})});
       html+='<tr style="border-top:2px solid #222;background:#f9f9f9"><td style="padding:10px 0;font-weight:700;font-size:14px">GROSS PROFIT</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px;color:'+(grossProfit>=0?"#059669":"#dc2626")+'">$'+grossProfit.toFixed(2)+' ('+grossMargin.toFixed(1)+'%)</td></tr>';
       html+='<tr style="border-top:3px double #222;background:#f0fdf4"><td style="padding:12px 0;font-weight:700;font-size:16px">NET INCOME</td><td style="text-align:right;padding:12px 0;font-weight:700;font-size:16px;color:'+(netIncome>=0?"#059669":"#dc2626")+'">$'+netIncome.toFixed(2)+'</td></tr>';
       html+='</tbody></table>';
@@ -836,7 +838,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
         </>,totalCost
       )}
       {pnlExpCats.map(c=>_drillRow('expc_'+c.name,c.name,c.txns.length+' transaction'+(c.txns.length!==1?'s':''),c.total,'#f87171',pnlOpen,_togglePnl,
-        c.txns.map(t=>_drillChild('et_'+t.id,(t.description||'Manual expense'),t.date||'',parseFloat(t.amount)||0,'#f87171',()=>_txnJump(t))),totalCost
+        c.txns.map(t=>_drillChild('et_'+t.id,(t.description||'Manual expense'),_pnlEntrySub(t),parseFloat(t.amount)||0,'#f87171',()=>_txnJump(t))),totalCost
       ))}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 16px",marginTop:18,borderRadius:12,background:"rgba(255,255,255,0.025)",backdropFilter:"blur(12px) saturate(160%)",WebkitBackdropFilter:"blur(12px) saturate(160%)",border:"1px solid rgba(255,255,255,0.06)"}}><span style={{fontSize:11,fontWeight:700,color:"#e5e5e5",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>GROSS PROFIT</span><span style={{fontSize:15,fontWeight:700,color:grossProfit>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}><AnimatedNumber value={grossProfit} prefix="$"/><span style={{fontSize:11,color:"#8a8a8a",marginLeft:8,fontWeight:600}}>{grossMargin.toFixed(1)}%</span></span></div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"16px 18px",marginTop:22,borderRadius:14,background:"rgba(255,255,255,0.03)",backdropFilter:"blur(14px) saturate(170%)",WebkitBackdropFilter:"blur(14px) saturate(170%)",border:"1px solid rgba(255,255,255,0.08)",borderTop:"1px solid rgba(255,255,255,0.14)"}}><span style={{fontSize:12,fontWeight:800,color:"#ffffff",letterSpacing:3.5,fontFamily:"'Satoshi',sans-serif"}}>NET INCOME</span><span style={{fontSize:19,fontWeight:800,color:netIncome>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.4}}><AnimatedNumber value={netIncome} prefix="$"/></span></div>
