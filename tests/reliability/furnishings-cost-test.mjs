@@ -96,6 +96,7 @@ const bank = (id, description, category, amount, extra = {}) => rec(id, 'ManualT
 const hand = (id, description, category, amount) => rec(id, 'ManualTxn', {date: d1, description, category, amount: String(amount), type: 'expense'});
 const sops = [
   rec('DOC_STATUSES_GLOBAL', 'DocStatuses', statuses),
+  rec('INV-1', 'Invoice', {id: 'INV-1', jobId: 'JOB-1', invoiceNum: '10001', date: d1, total: 5000, kind: 'full', lines: [{lineItemId: '1', qty: 1, unitPrice: 5000}]}),
   rec('SB-1', 'StandaloneBill', {jobId: 'JOB-2', vendorName: 'Chair Co', amount: 80, creditDate: d1, refNumber: 'CH-6000', paid: true, checkNum: '9003', payDate: d1}),
   rec('SB-2', 'StandaloneBill', {jobId: '', vendorName: 'Print Shop', amount: 999, creditDate: d1}),
   rec('SB-3', 'StandaloneBill', {jobId: 'JOB-2', vendorName: 'Chair Co', amount: 777, creditDate: d1, void: true}),

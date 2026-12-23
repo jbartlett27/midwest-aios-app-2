@@ -4,6 +4,7 @@ import DateInput from './DateInput.jsx';
 import { poBillAmount } from './poBill.js';
 import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
 import { DOCUMENT_STATUSES_ID, documentStatusChanges, parseDocumentStatuses, readDocumentStatuses } from './documentStatuses.js';
+import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
 import { buildFileIndex, latestVersions, isSpreadsheetFile, searchRecords, quickSearch, recordsToMarkdown, journalToMarkdown, journalFor, describeSheets, fmtUsd as fiUsd, fmtUs as fiUs, KIND_LABEL as FI_KIND } from './fileIndex.js';
 import { catalogRecords, catalogsForVendor, loadCatalog as vcLoad, searchCatalog as vcSearch, getProduct as vcProduct, getPage as vcPage, overviewMarkdown as vcOverview, profileMarkdown as vcProfile, rowsToMarkdown as vcRows, pageRef as vcPageRef, promptLine as vcPromptLine, pageMarkdown as vcPageCard, _resetCatalogCache as vcReset, pdfLinks as vcPdfLinks, pdfPageUrl as vcPdfPage, pageImageUrl as vcImg } from './vendorCatalog.js';
 import { groundingSources, groundingGaps, groundingNudge, groundingNotice } from './brainGrounding.js';
@@ -13,7 +14,7 @@ import { db } from "./supabase.js";
 import { authFetch } from './session.js';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
-import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, isSalesRep, isoDay, openLink, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
+import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, invoiceAmount, isSalesRep, isoDay, openLink, parseInvoiceRecords, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
 import { PlannerBookingCard, PlannerLinkBar, PlannerVendorCard } from "./plannerSettings.jsx";
 import { openAttachment as openPlannerFile, kindOf as plannerFileKind, KIND_LABEL as PLANNER_FILE_KIND, sizeLabel as plannerFileSize } from "./planner/attachments.js";   // Furniture Planner customer files (floor plans, photos)
 import { vendorPurchaseHistory, vendorUsage } from "./vendorHistory.js";   // company purchase history with each vendor   // Furniture Planner booking (/plan)
@@ -1824,9 +1825,9 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
   const _bkIn=(d,P)=>!!d&&d>=P.fromD&&d<=P.toD;
   const _bkMatchRep=(ref)=>{const r=String(ref||'').trim().toLowerCase();const list=(reps||[]).filter(x=>x&&!String(x.id||'').includes('SEED_FLAG'));const ex=list.filter(x=>String(x.name||'').toLowerCase()===r||String(x.id||'').toLowerCase()===r);if(ex.length===1)return {rep:ex[0]};const inc=list.filter(x=>String(x.name||'').toLowerCase().includes(r));if(inc.length===1)return {rep:inc[0]};return {error:(inc.length?'More than one rep matches "'+ref+'": ':'No rep called "'+ref+'". Reps: ')+(inc.length?inc:list).map(x=>x.name).join(', ')+'.'}};
   const _bkRepName=(id)=>{const r=(reps||[]).find(x=>x.id===id);return r?r.name:(id||'No rep')};
-  // P&L for a period, added up the way Financials >> P&L does: job sales by report date, furnishings
-  // cost from the vendor bills by bill date, manual revenue
-  // and expense entries (never bank-feed or statement rows, transfers, owner moves, bill payments
+  // P&L for a period, added up the way Financials >> P&L does: sales from the invoices by
+  // invoice date, furnishings cost from the vendor bills by bill date, manual revenue (never customer
+  // deposits, which settle Accounts Receivable) and expense entries (never bank-feed or statement rows, transfers, owner moves, bill payments
   // or balance-sheet entries), vendor bill lines by bill date. Commissions
   // count where they are booked (CGS Commissions, payroll), never worked out again from rep rates.
   const _BK_OFF_PL=new Set(['Transfer','Owner Draw','Owner Investment',ACCOUNTS_PAYABLE_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
@@ -1835,19 +1836,21 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     const txns=_bkTxns();const v=_bkView(txns);
     const rows=txns.filter(t=>{if(!_bkInView(t,v))return false;if(!t.date)return true;const d=parseLocalDate(t.date)||new Date(t.date);return d>=P.fromD&&d<=P.toD}).filter(_bkOnPL);
     const pj=(jobs||[]).filter(j=>_bkIn(_bkJobDate(j),P));
-    let jobRev=0;pj.forEach(j=>{const f=getJobFinancials(j.id)||{};jobRev+=f.totalRevenue||0});
+    const statuses=readDocumentStatuses(jobs||[],customSops);
+    const sales=invoiceSales({jobs,allJobs,lineItems,records:parseInvoiceRecords(customSops),statuses,amountOf:invoiceAmount,getJobFinancials,reportDate:jobReportDate,inRange:(iso)=>_bkIn(parseLocalDate(iso),P)});
+    let deposits=0,depositTotal=0;
     const rev={},exp={},bill={};
     const lab=(c,w)=>c&&c!=='Uncategorized'?c:'Uncategorized '+w;
-    rows.forEach(t=>{const a=parseFloat(t.amount)||0;if(t.type==='revenue'){const c=lab(t.category,'Revenue');rev[c]=(rev[c]||0)+a}else if(t.type==='expense'){const c=lab(t.category,'Expenses');exp[c]=(exp[c]||0)+a}});
+    rows.forEach(t=>{const a=parseFloat(t.amount)||0;if(isCustomerDeposit(t)){deposits++;depositTotal+=a}else if(t.type==='revenue'){const c=lab(t.category,'Revenue');rev[c]=(rev[c]||0)+a}else if(t.type==='expense'){const c=lab(t.category,'Expenses');exp[c]=(exp[c]||0)+a}});
     const liveBills=parseVendorBills(customSops).filter(b=>b.void!==true);
     const booked=bookedEntries(txns.filter(t=>_bkInView(t,v)&&_bkOnPL(t)&&t.type==='expense'),liveBills);
-    const furn=furnishingsForPeriod(furnishingsBills({jobs,lineItems,vendors,statuses:readDocumentStatuses(jobs||[],customSops),sops:customSops,booked,shipKey}),P.from,P.to);
+    const furn=furnishingsForPeriod(furnishingsBills({jobs,lineItems,vendors,statuses,sops:customSops,booked,shipKey}),P.from,P.to);
     const bills=liveBills.filter(b=>_bkIn(parseLocalDate(b&&b.date),P));
     bills.forEach(b=>(Array.isArray(b.lines)?b.lines:[]).forEach(l=>{const c=lab(billLineCategory(l&&l.category),'Expenses');bill[c]=(bill[c]||0)+_bkMoney(l&&l.amount)}));
     const sum=(o)=>Object.values(o).reduce((a,x)=>a+x,0);
     const manualRev=sum(rev),manualExp=sum(exp),billExp=_bkMoney(sum(bill));
-    const totalRev=jobRev+manualRev,totalCost=furn.total+manualExp+billExp;
-    return {pj,jobRev,furn,rev,exp,bill,manualRev,manualExp,billExp,totalRev,totalCost,gross:totalRev-totalCost,net:totalRev-totalCost,view:v.active?v.sel.map(id=>_bkAcctName(id,v.meta)).join(', '):'all accounts except the excluded ones'};
+    const totalRev=sales.total+sales.undatedTotal+manualRev,totalCost=furn.total+manualExp+billExp;
+    return {pj,sales,deposits,depositTotal,furn,rev,exp,bill,manualRev,manualExp,billExp,totalRev,totalCost,gross:totalRev-totalCost,net:totalRev-totalCost,view:v.active?v.sel.map(id=>_bkAcctName(id,v.meta)).join(', '):'all accounts except the excluded ones'};
   };
   // QuickBooks book balances (Financials >> Balance Sheet): sops BS_BOOK_BALANCES,
   // {lines:{key:{amount,asOf,memo,setAt,setBy}}}, key cash|ar|inventory|ap|commissions or
@@ -1940,7 +1943,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     // REPORTS AND BOOKKEEPING (Oct 6 2026). Read tools run at once and come back to you.
     // ==============================================================
     {name:"sales_report",description:"Sales, cost, gross profit, margin and commission by sales rep for a period: a calendar quarter (Q1 Jan-Mar, Q2 Apr-Jun, Q3 Jul-Sep, Q4 Oct-Dec), a month, a year, year to date or a date range. Two views: sales in the period, dated by the job report date (the Sales Portal and Financials rule), and commission earned in the period (paid in full and closed out, the Commissions page rule). ALWAYS use this for questions like 'what were the 3rd quarter gross profit dollars for Jim Harris', 'what did each rep sell in Q2', 'on how much sales was the 37.8% margin', 'commission earned last quarter'. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{quarter:{type:"number",description:"1 to 4"},year:{type:"number",description:"Defaults to this year"},month:{type:"string",description:"YYYY-MM"},from:{type:"string",description:"YYYY-MM-DD, with to"},to:{type:"string",description:"YYYY-MM-DD, with from"},period:{type:"string",enum:["quarter","month","ytd","year","all"],description:"When no quarter, month or dates are given: this quarter, this month, year to date (default), the whole year, all time"},rep:{type:"string",description:"Optional rep name; also lists that rep's jobs"},basis:{type:"string",enum:["both","sales","earned"],description:"Which view; default both"},list_jobs:{type:"boolean",description:"List every job in the period"}}}},
-    {name:"profit_and_loss",description:"Profit & Loss for a period with the same figures as Financials >> P&L: job sales by job report date, furnishings cost from the vendor bills by bill date, manual revenue and expense entries by category, vendor bill lines by category, gross profit and net income. Commissions show under the categories they are booked to. Counts the accounts the Financials pages count. Admin only. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{quarter:{type:"number"},year:{type:"number"},month:{type:"string",description:"YYYY-MM"},from:{type:"string",description:"YYYY-MM-DD"},to:{type:"string",description:"YYYY-MM-DD"},period:{type:"string",enum:["quarter","month","ytd","year","all"]}}}},
+    {name:"profit_and_loss",description:"Profit & Loss for a period with the same figures as Financials >> P&L: sales from the invoices by invoice date (40000 Sales), furnishings cost from the vendor bills by bill date, manual revenue (customer deposits settle Accounts Receivable and are not income) and expense entries by category, vendor bill lines by category, gross profit and net income. Commissions show under the categories they are booked to. Counts the accounts the Financials pages count. Admin only. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{quarter:{type:"number"},year:{type:"number"},month:{type:"string",description:"YYYY-MM"},from:{type:"string",description:"YYYY-MM-DD"},to:{type:"string",description:"YYYY-MM-DD"},period:{type:"string",enum:["quarter","month","ytd","year","all"]}}}},
     {name:"list_transactions",description:"Find bank-feed and manual transactions on the Financials page, with their ids. Filter by period, account, category, type, words in the description, amount range or source. Use it before update_transactions or delete_transactions, and to check what is already entered before adding. Admin only. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{from:{type:"string"},to:{type:"string"},quarter:{type:"number"},year:{type:"number"},month:{type:"string"},period:{type:"string",enum:["quarter","month","ytd","year","all"]},account:{type:"string",description:"Account nickname or last four digits, or 'all' for every account including excluded ones. Default: the accounts the Financials pages count."},category:{type:"string",description:"Category contains"},type:{type:"string",enum:["expense","revenue","asset","liability","equity"]},search:{type:"string",description:"Words in the description, or a transaction id"},min_amount:{type:"number"},max_amount:{type:"number"},source:{type:"string",enum:["all","bank","manual","brain"],description:"bank = bank feed and uploaded statements; manual = typed entries; brain = entries the Brain added"},sort:{type:"string",enum:["date","amount"]},limit:{type:"number",description:"Rows to show, up to 300 (default 50)"}}}},
     {name:"add_transactions",description:"Enter one or many transactions on the Financials page in ONE action with one confirmation, e.g. every line of a QuickBooks payroll report or journal entry, or balance-sheet entries. Types: expense, revenue, asset, liability, equity. Amounts may be negative (a credit, Accumulated Depreciation, Distributions). Entries go on the account the Financials pages count unless an account is named. Exact repeats of an entry already in the books are skipped; rows in a closed period are refused. Admin only.",input_schema:{type:"object",properties:{account:{type:"string",description:"Optional account for every row (nickname or last four digits)"},transactions:{type:"array",items:{type:"object",properties:{date:{type:"string",description:"YYYY-MM-DD"},description:{type:"string"},category:{type:"string"},amount:{type:"number"},type:{type:"string",enum:["expense","revenue","asset","liability","equity"]},account:{type:"string"}},required:["date","description","amount"]}}},required:["transactions"]}},
     {name:"update_transactions",description:"Change the category, type, account, date, amount or description of transactions by id (ids from list_transactions). Bank-feed rows keep the bank's date, amount, description and account; only their category and type can change. Rows paid against a vendor bill and rows in a closed period are refused. Admin only.",input_schema:{type:"object",properties:{ids:{type:"array",items:{type:"string"}},updates:{type:"object",properties:{category:{type:"string"},type:{type:"string",enum:["expense","revenue","asset","liability","equity"]},account:{type:"string"},date:{type:"string"},amount:{type:"number"},description:{type:"string"}}}},required:["ids","updates"]}},
@@ -2109,12 +2112,16 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         const R=_bkPL(P);
         const ord=(o)=>Object.entries(o).filter(([,v])=>Math.abs(v)>=0.005).sort((a,b)=>Math.abs(b[1])-Math.abs(a[1]));
         let msg='## Profit & Loss: '+P.label+'\nThe same figures as Financials >> P&L with From '+P.from+' and To '+P.to+'. Accounts counted: '+R.view+'. Bank-feed rows, transfers, bill payments and balance-sheet entries stay off the P&L, as on the page.\n\n| Line | Amount |\n| --- | --- |\n';
-        msg+='| Job sales ('+R.pj.length+' job'+(R.pj.length!==1?'s':'')+') | '+_bkUsd(R.jobRev)+' |\n';
+        const nInv=(n)=>n+' invoice'+(n!==1?'s':'');
+        msg+='| '+SALES_LABEL+' ('+nInv(R.sales.invoices.length)+' by invoice date) | '+_bkUsd(R.sales.total)+' |\n';
+        if(R.sales.undated.length)msg+='| '+UNDATED_SALES_LABEL+' ('+nInv(R.sales.undated.length)+', placed by job date) | '+_bkUsd(R.sales.undatedTotal)+' |\n';
         ord(R.rev).forEach(([c,v])=>{msg+='| Revenue: '+_bkCell(c)+' | '+_bkUsd(v)+' |\n'});
         msg+='| Total revenue | '+_bkUsd(R.totalRev)+' |\n';
         const ex={[FURNISHINGS_CATEGORY]:R.furn.total};Object.entries(R.exp).forEach(([c,v])=>{ex[c]=(ex[c]||0)+v});Object.entries(R.bill).forEach(([c,v])=>{ex[c]=(ex[c]||0)+v});
         ord(ex).forEach(([c,v])=>{msg+='| Expense: '+_bkCell(c)+(R.bill[c]&&Math.abs(R.bill[c])>=0.005?' (incl. '+_bkUsd(R.bill[c])+' from vendor bills)':'')+' | '+_bkUsd(v)+' |\n'});
         msg+='| Total costs and expenses | '+_bkUsd(R.totalCost)+' |\n| Gross profit | '+_bkUsd(R.gross)+' |\n| Net income | '+_bkUsd(R.net)+' |\n';
+        if(R.deposits)msg+='\n'+R.deposits+' customer deposit'+(R.deposits!==1?'s':'')+' totaling '+_bkUsd(R.depositTotal)+' applied to Accounts Receivable, not counted as income.\n';
+        R.sales.duplicates.forEach(d=>{msg+='\nInvoice #'+_bkCell(d.invoiceNum)+' ('+_bkUsd(d.amount)+') repeats another invoice on '+_bkCell(d.name||d.jobId)+' and is counted once.\n'});
         return{success:true,message:msg};
       }
       if(toolName==="list_transactions"){
