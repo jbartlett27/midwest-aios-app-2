@@ -34,3 +34,12 @@ Working with it
 - A new table joins by itself at the next check. Before dropping or renaming one: `delete from mw_braid.reg where tbl = '...';`
 - After a deliberate repair with triggers off, seal that table again: `select mw_braid.enrol('...');`
 - `braid-db-test.sql` and `password-db-test.sql` run on a throwaway Postgres only.
+
+## The password needs Face ID or Touch ID too (same day)
+
+- Once a person has a passkey, the right password (or a linked Google sign-in) answers `second`: no session exists until the passkey answers. On by default for everyone with a passkey; nobody else is affected.
+- The switch is in "Your sign-in" (the key button): "Always ask for Face ID or Touch ID". Turning it off needs the passkey. A row in `mw_password_alone` means off. Removing the last passkey clears it, so setting one up again turns it back on.
+- Where the password is only half, it cannot add or remove a passkey either.
+- Lost device: an admin opens Users & Permissions, Edit, "Reset Face ID or Touch ID". That needs the admin's own passkey, takes the person's passkeys away, and signs them out everywhere. The master login (`USR-000`) can only be reset in the database: `select public.mw_passkey_reset('USR-000');`
+- Not covered: the Claude connector's own authorize page has its access code and takes no passkey.
+- Release order: migration `20261223070000`, then the app, then the `mw-auth` function.

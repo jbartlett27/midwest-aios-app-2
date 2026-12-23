@@ -289,6 +289,7 @@ async function fetchUsers() {
 // { user } or { error }: a wrong password, too many tries and no connection each say so.
 async function loginUser(username, password) {
   const a = await authCall('password', { username: String(username || ''), password: String(password || '') });
+  if (a.code === 'second' && a.options) return { second: a.options };   // right password; Face ID or Touch ID comes next
   return a.ok && a.user && a.token ? { user: openSession(a) } : { error: a.error || 'Sign-in could not finish just now. Try again.' };
 }
 

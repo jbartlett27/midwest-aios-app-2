@@ -10,7 +10,7 @@ import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadine
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
-import { PasskeyButton, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
+import { PasskeyButton, SecondStep, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
 window._supabase=db;
 // Canonical-domain guard. This repo auto-deploys to more than one Vercel project,
 // but ONLY the project behind midwestaios.com carries the server API keys
@@ -1661,6 +1661,7 @@ function MidwestAIOSInner() {
   const currentUser = effectiveUser(signedInUser, viewAsUser);
   const [loginError, setLoginError] = useState("");
   const [showLegacyLogin, setShowLegacyLogin] = useState(true);
+  const [second, setSecond] = useState(null);   // the password was right and Face ID or Touch ID comes next (src/passkeys.jsx)
   // Clerk auth integration
   // Clerk auth integration - safe calls (only work when ClerkProvider wraps the app)
   const clerkEnabled = !!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
@@ -1673,6 +1674,7 @@ function MidwestAIOSInner() {
       (async()=>{
         let a={ok:false};try{a=await authCall("clerk",{token:await clerkAuth.getToken()})}catch{}
         if(a.ok&&a.user&&a.token){const u={...a.user,clerkId:"clerk-"+clerkUser.user.id,avatar:clerkUser.user.imageUrl};enter(openSession({...a,user:u}));return}
+        if(a.code==="second"&&a.options){setSecond({options:a.options,extra:{clerkId:"clerk-"+clerkUser.user.id,avatar:clerkUser.user.imageUrl}});return}
         setLoginError(a.error||"That Google or Apple sign-in could not finish. Try again.");setShowLegacyLogin(true);
         clerkSignOut().catch(()=>{});
       })();
@@ -1682,7 +1684,7 @@ function MidwestAIOSInner() {
   const userRole = currentUser?.role || null; // admin, office, sales
   const userRepId = currentUser?.rep_id || null;
   // Every way in ends here: the person is on this tab, and the DYFRENT Network opens with the same login.
-  const enter = (user) => { setLoginError(""); networkSignIn(); setCurrentUser(user); };
+  const enter = (user) => { setLoginError(""); setSecond(null); networkSignIn(); setCurrentUser(user); };
   const logout = () => { networkSignOut(); setCurrentUser(null); closeSession(); setViewAsUser(null); saveViewAs(null); if(clerkEnabled&&clerkAuth.isSignedIn)clerkSignOut().catch(()=>{}); };
 
 
@@ -2571,7 +2573,7 @@ function MidwestAIOSInner() {
         <div style={{fontSize:24,fontWeight:800,color:"#f0f0f0",fontFamily:"'Satoshi',sans-serif",letterSpacing:-0.5}}>Midwest Educational Furnishings</div>
         <div style={{fontSize:14,color:"#a3a3a3",marginTop:8,letterSpacing:2,fontFamily:"'JetBrains Mono',monospace"}}>AI OPERATING SYSTEM</div>
       </div>
-      {clerkEnabled&&!showLegacyLogin?
+      {second?<div style={{background:"rgba(17,17,17,0.45)",borderRadius:22,border:"1px solid rgba(255,255,255,0.12)",padding:32,boxShadow:"0 24px 64px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08)"}}><SecondStep {...second} onUser={enter} onCancel={()=>{setSecond(null);setLoginError("");setShowLegacyLogin(true);if(second.extra)clerkSignOut().catch(()=>{})}}/></div>:clerkEnabled&&!showLegacyLogin?
         <><div style={{display:"flex",justifyContent:"center"}}><SignIn routing="hash" appearance={{elements:{rootBox:{width:"100%"},card:{backgroundColor:"rgba(17,17,17,0.45)",backdropFilter:"blur(8px) saturate(220%) brightness(1.15)",WebkitBackdropFilter:"blur(8px) saturate(220%) brightness(1.15)",border:"1px solid rgba(255,255,255,0.12)",borderRadius:"22px",boxShadow:"0 24px 64px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08)",padding:"24px"},formButtonPrimary:{background:"linear-gradient(135deg,#2dd4bf,#14b8a6)",color:"#000",fontWeight:700,borderRadius:"12px",padding:"14px",fontSize:"15px",boxShadow:"0 4px 20px rgba(45,212,191,0.25)"},socialButtonsBlockButton:{border:"1px solid rgba(255,255,255,0.08)",borderRadius:"12px",backgroundColor:"rgba(0,0,0,0.5)",color:"#f0f0f0",padding:"12px"},formFieldInput:{backgroundColor:"rgba(0,0,0,0.5)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:"12px",color:"#f0f0f0",padding:"14px 16px",fontSize:"16px"},headerTitle:{color:"#f0f0f0",fontSize:"18px",fontWeight:700},headerSubtitle:{color:"#a3a3a3",fontSize:"13px"},dividerLine:{borderColor:"rgba(255,255,255,0.06)"},dividerText:{color:"#525252"},footer:{display:"none"}}}}/></div>
           <div style={{textAlign:"center",marginTop:16}}><button onClick={()=>setShowLegacyLogin(true)} style={{background:"none",border:"none",color:"#525252",fontSize:12,cursor:"pointer",fontFamily:"inherit",transition:"color 0.15s"}} onMouseEnter={e=>e.currentTarget.style.color="#a3a3a3"} onMouseLeave={e=>e.currentTarget.style.color="#525252"}>Sign in with username instead</button></div></>
       :
@@ -2587,7 +2589,7 @@ function MidwestAIOSInner() {
           <div style={{marginBottom:16}}><label style={{fontSize:13,color:"#c4c4c4",display:"block",marginBottom:6}}>Username</label><input id="lu" placeholder="Enter username" autoFocus autoComplete="username" style={{width:"100%",padding:"14px 16px",background:"rgba(0,0,0,0.5)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:12,color:"#f0f0f0",fontSize:16,fontFamily:"'Satoshi',sans-serif",outline:"none",boxSizing:"border-box",transition:"border 0.2s"}} onFocus={e=>e.target.style.borderColor="rgba(45,212,191,0.4)"} onBlur={e=>e.target.style.borderColor="rgba(255,255,255,0.08)"}/></div>
           <div style={{marginBottom:24}}><label style={{fontSize:13,color:"#c4c4c4",display:"block",marginBottom:6}}>Password</label><input id="lp" type="password" placeholder="Enter password" autoComplete="current-password" style={{width:"100%",padding:"14px 16px",background:"rgba(0,0,0,0.5)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:12,color:"#f0f0f0",fontSize:16,fontFamily:"'Satoshi',sans-serif",outline:"none",boxSizing:"border-box",transition:"border 0.2s"}} onFocus={e=>e.target.style.borderColor="rgba(45,212,191,0.4)"} onBlur={e=>e.target.style.borderColor="rgba(255,255,255,0.08)"} onKeyDown={e=>{if(e.key==="Enter")document.getElementById("loginBtn").click()}}/></div>
           {loginError&&<div style={{fontSize:13,color:"#f87171",marginBottom:16,textAlign:"center",padding:"10px 14px",background:"rgba(248,113,113,0.06)",borderRadius:10,border:"1px solid rgba(248,113,113,0.12)"}}>{loginError}</div>}
-          <button id="loginBtn" onClick={async()=>{setLoginError("");const u=document.getElementById("lu").value.trim().toLowerCase();const p=document.getElementById("lp").value;if(!u||!p){setLoginError("Enter username and password");return}const r=await db.loginUser(u,p);if(r.user)enter(r.user);else setLoginError(r.error)}} style={{width:"100%",padding:"14px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#2dd4bf,#14b8a6)",color:"#000",fontSize:15,fontWeight:700,cursor:"pointer",fontFamily:"'Satoshi',sans-serif",transition:"all 0.2s",boxShadow:"0 4px 20px rgba(45,212,191,0.25)"}} onMouseEnter={e=>{e.currentTarget.style.transform="translateY(-1px)";e.currentTarget.style.boxShadow="0 8px 28px rgba(45,212,191,0.35)"}} onMouseLeave={e=>{e.currentTarget.style.transform="translateY(0)";e.currentTarget.style.boxShadow="0 4px 20px rgba(45,212,191,0.25)"}}>Sign In</button>
+          <button id="loginBtn" onClick={async()=>{setLoginError("");const u=document.getElementById("lu").value.trim().toLowerCase();const p=document.getElementById("lp").value;if(!u||!p){setLoginError("Enter username and password");return}const r=await db.loginUser(u,p);if(r.user)enter(r.user);else if(r.second)setSecond({options:r.second,auto:true});else setLoginError(r.error)}} style={{width:"100%",padding:"14px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#2dd4bf,#14b8a6)",color:"#000",fontSize:15,fontWeight:700,cursor:"pointer",fontFamily:"'Satoshi',sans-serif",transition:"all 0.2s",boxShadow:"0 4px 20px rgba(45,212,191,0.25)"}} onMouseEnter={e=>{e.currentTarget.style.transform="translateY(-1px)";e.currentTarget.style.boxShadow="0 8px 28px rgba(45,212,191,0.35)"}} onMouseLeave={e=>{e.currentTarget.style.transform="translateY(0)";e.currentTarget.style.boxShadow="0 4px 20px rgba(45,212,191,0.25)"}}>Sign In</button>
         </div></>
       }
 

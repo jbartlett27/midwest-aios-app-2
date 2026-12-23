@@ -1,7 +1,24 @@
 // The sign-in service (supabase/functions/mw-auth/core.js) against a software passkey and an in-memory database.
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, sign as nodeSign } from 'node:crypto';
-import { handle, b64u, derToRaw, RECENT_SIGNIN_S } from '../../supabase/functions/mw-auth/core.js';
+import fs from 'node:fs';
+// Each of these breaks one rule on purpose. A run with --mutant N must fail.
+const CORE = new URL('../../supabase/functions/mw-auth/core.js', import.meta.url);
+const M = [
+  ['a password alone opens it', "if (await passwordAlone(id, list)) return open(id);", 'return open(id);'],
+  ['switching off needs no passkey', 'const a = b.proof ? await assertion', 'const a = !b.proof ? {} : b.proof ? await assertion'],
+  ['a failed passkey switches off', 'if (a.fail) return a.fail;\n      await', 'await'],
+  ['the password removes the passkey', 'if (half) return false;', ''],
+  ['anyone resets', "if (me.role !== 'admin')", 'if (false)'],
+  ['a reset without proof', "if (!(await proven(true))) return askAgain();\n    return ok({ removed", 'return ok({ removed'],
+  ['the master is reset', "if (id === 'USR-000')", 'if (false)'],
+  ['off stays off after a new setup', 'if (!(await creds()).length) await', 'if (false) await'],
+  ['Google skips the passkey', 'return firstHalf(link.user_id);', 'return open(link.user_id);'],
+];
+if (process.argv.includes('--count')) { console.log(M.length); process.exit(); }
+const at = process.argv.indexOf('--mutant'); let file = CORE;
+if (at > 0) { const s = fs.readFileSync(CORE, 'utf8'), [name, a, b] = M[Number(process.argv[at + 1])]; if (s.split(a).length !== 2) throw new Error('mutation anchor: ' + name); file = 'data:text/javascript;base64,' + Buffer.from(s.replace(a, () => b)).toString('base64'); }
+const { handle, b64u, derToRaw, RECENT_SIGNIN_S } = await import(file);
 
 const sha = (x) => createHash('sha256').update(x).digest();
 const u8 = (x) => new Uint8Array(x);
@@ -31,14 +48,14 @@ class Phone {
 
 // ── the database, as the function sees it ──
 function world() {
-  const t = { mw_passkeys: [], mw_passkey_challenges: [], mw_clerk_links: [{ clerk_sub: 'user_j', user_id: 'USR-000' }] };
+  const t = { mw_passkeys: [], mw_passkey_challenges: [], mw_password_alone: [], mw_clerk_links: [{ clerk_sub: 'user_j', user_id: 'USR-000' }] };
   const users = { 'USR-000': { id: 'USR-000', username: 'master', name: 'Master Admin', role: 'admin', pw: 'm-pass' }, 'USR-003': { id: 'USR-003', username: 'lisa', name: 'Lisa', role: 'office', pw: 'l-pass' } };
   const sessions = new Map(), gate = new Map(), w = { t, users, sessions, gate, clock: Date.UTC(2026, 11, 23), tokens: [], jwks: {}, fetched: [] };
   const out = (u) => { const { pw: _pw, ...x } = u; return x; };
   const open = (u) => { const s = randomBytes(32).toString('hex'); sessions.set(s, { id: u.id, at: w.clock }); return { ...out(u), session: s }; };
   const fns = {
     mw_gate_hit: (a) => { const g = gate.get(a.p_key); const n = !g || g.at + a.p_seconds * 1000 < w.clock ? { n: 1, at: w.clock } : { n: g.n + 1, at: g.at }; gate.set(a.p_key, n); return n.n <= a.p_limit; },
-    mw_login: (a) => { const u = Object.values(users).find((x) => x.username === a.p_username && x.pw === a.p_password); return u ? open(u) : null; },
+    mw_passkey_reset: (a) => { const n = t.mw_passkeys.filter((r) => r.user_id === a.p_user).length; for (const k of ['mw_passkeys', 'mw_password_alone']) t[k] = t[k].filter((r) => r.user_id !== a.p_user); for (const [k, s] of sessions) if (s.id === a.p_user) sessions.delete(k); return n; },
     mw_check_login: (a) => { const u = Object.values(users).find((x) => x.username === a.p_username && x.pw === a.p_password); return u ? out(u) : null; },
     mw_session_open: (a) => (users[a.p_user] ? open(users[a.p_user]) : null),
     mw_session_user: (a) => { const s = sessions.get(a.p_session); return s && users[s.id] ? { ...out(users[s.id]), session_age: Math.floor((w.clock - s.at) / 1000) } : null; },
@@ -49,7 +66,7 @@ function world() {
     for (const [k, v] of new URLSearchParams(q)) { if (['select', 'order'].includes(k)) continue; const m = /^(eq|lt|gt)\.(.*)$/s.exec(v); assert(m, 'filter ' + v); tests.push((r) => m[1] === 'eq' ? String(r[k]) === m[2] : m[1] === 'lt' ? (typeof r[k] === 'number' ? r[k] < Number(m[2]) : r[k] < m[2]) : r[k] > m[2]); }
     const hit = (r) => tests.every((f) => f(r)); assert(t[table], table);
     if (method === 'GET') return t[table].filter(hit).map((r) => ({ ...r }));
-    if (method === 'POST') { assert(!t[table].some((r) => r.id === body.id), 'duplicate'); t[table].push({ created_at: new Date(w.clock).toISOString(), ...body }); return [body]; }
+    if (method === 'POST') { assert(!t[table].some((r) => (r.id || r.user_id) === (body.id || body.user_id)), 'duplicate'); t[table].push({ created_at: new Date(w.clock).toISOString(), ...body }); return [body]; }
     const rows = t[table].filter(hit);
     if (method === 'PATCH') { rows.forEach((r) => Object.assign(r, body)); return rows; }
     if (method === 'DELETE') { t[table] = t[table].filter((r) => !rows.includes(r)); return rows; }
@@ -64,6 +81,9 @@ function world() {
 }
 const wait = (w, s) => { w.clock += s * 1000; };
 async function signIn(w, username = 'lisa', password = 'l-pass') { const r = await w.go('password', { username, password }); assert.equal(r.status, 200); return r.body.user.session; }
+// The whole sign-in for someone with a passkey: the password, then the device.
+async function signIn2(w, phone, username = 'lisa', password = 'l-pass') { const r = await w.go('password', { username, password }); assert.equal(r.body.code, 'second'); const f = await w.go('login_finish', { credential: phone.get(r.body.options.challenge) }); assert.equal(f.status, 200); return f.body.user.session; }
+const proofFor = async (w, session, phone, o) => phone.get((await w.go('verify_begin', { session })).body.options.challenge, o);
 async function enrol(w, session, phone, extra = {}) {
   const b = await w.go('register_begin', { session, ...extra }); if (b.status !== 200) return b;
   return w.go('register_finish', { session, credential: phone.create(b.body.options.challenge), method: 'Face ID', label: 'iPhone' });
@@ -124,6 +144,7 @@ const tests = {
     const w = world(), s = await signIn(w), p = new Phone(); wait(w, RECENT_SIGNIN_S + 1);
     const r = await enrol(w, s, p); assert.equal(r.status, 403); assert.equal(r.body.code, 'confirm');
     assert.equal((await enrol(w, s, p, { password: 'm-pass' })).body.code, 'wrong'); assert.equal((await enrol(w, s, p, { password: 'l-pass' })).status, 200);
+    assert.equal((await enrol(w, s, new Phone(), { password: 'l-pass' })).body.code, 'passkey', 'the password no longer vouches once there is a passkey');
     const proof = p.get((await w.go('verify_begin', { session: s })).body.options.challenge); assert.equal((await enrol(w, s, new Phone(), { proof })).status, 200);
     const master = await signIn(w, 'master', 'm-pass'); wait(w, RECENT_SIGNIN_S + 1);
     const other = p.get((await w.go('verify_begin', { session: s })).body.options.challenge); assert.equal((await enrol(w, master, new Phone(), { proof: other })).status, 403);
@@ -135,7 +156,8 @@ const tests = {
     const c = (await w.go('register_begin', { session: a })).body.options.challenge; assert.equal((await w.go('register_finish', { session: b, credential: p.create(c) })).body.code, 'expired');
     await enrol(w, a, p); const id = w.t.mw_passkeys[0].id; assert.equal((await enrol(w, b, p)).status, 409);
     await w.go('remove', { session: b, id, password: 'm-pass' }); assert.equal(w.t.mw_passkeys.length, 1);
-    assert.equal((await w.go('remove', { session: a, id })).status, 403); assert.equal((await w.go('remove', { session: a, id, password: 'l-pass' })).body.passkeys.length, 0);
+    assert.equal((await w.go('remove', { session: a, id })).status, 403); assert.equal((await w.go('remove', { session: a, id, password: 'l-pass' })).body.code, 'passkey', 'half the sign-in cannot take the other half away');
+    assert.equal((await w.go('remove', { session: a, id, proof: await proofFor(w, a, p) })).body.passkeys.length, 0);
     assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 404);
   },
   async 'a passkey made for another site or without a face check is not saved'() {
@@ -149,10 +171,37 @@ const tests = {
     const jwt = (body, key = k.privateKey, alg = 'RS256') => { const h = Buffer.from(JSON.stringify({ alg, kid: 'k1' })).toString('base64url') + '.' + Buffer.from(JSON.stringify({ exp: w.clock / 1000 + 60, ...body })).toString('base64url'); return h + '.' + nodeSign('sha256', Buffer.from(h), key).toString('base64url'); };
     const C = { iss: 'https://clerk.midwestaios.com', sub: 'user_j', azp: 'https://midwestaios.com' }, clerk = async (b, ...x) => (await w.go('clerk', { token: jwt({ ...C, ...b }, ...x) })).status;
     assert.equal(await clerk({}), 200); assert.equal(await clerk({ sub: 'user_new' }), 403); assert.equal(await clerk({ iss: 'https://evil.io' }), 401); assert.equal(await clerk({ azp: 'https://evil.io' }), 401); assert.equal(await clerk({ exp: 1 }), 401);
+    { const s = (await w.go('clerk', { token: jwt(C) })).body.user.session, p = new Phone(); await enrol(w, s, p); const r = await w.go('clerk', { token: jwt(C) }); assert.equal(r.body.code, 'second'); assert(!r.body.token && !r.body.user); assert.equal((await w.go('login_finish', { credential: p.get(r.body.options.challenge) })).body.user.id, 'USR-000'); w.t.mw_passkeys = []; }
     assert.equal(await clerk({}, generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey), 401); assert.equal(await clerk({}, k.privateKey, 'none'), 401); assert(!w.fetched.some((x) => x.includes('evil')));
     const V = { iss: 'https://oidc.vercel.com/team', aud: 'https://vercel.com/team', project_id: 'prj_x', environment: 'production' }, server = async (b) => (await w.go('server', { oidc: jwt({ ...V, ...b }) }));
     const good = await server({}); assert.equal(good.status, 200); assert.equal(good.body.token.access_token, 'jwt-for-server'); assert(!good.body.user);
     for (const b of [{ project_id: 'prj_other' }, { environment: 'preview' }, { aud: 'x' }, { iss: 'https://oidc.vercel.com/other' }]) assert.equal((await server(b)).status, 401); assert.equal((await w.go('server', {})).status, 401);
+  },
+  async 'with a passkey set up, the right password is only half'() {
+    const w = world(), p = new Phone(), q = new Phone(), first = await signIn(w), before = w.sessions.size; assert.equal((await enrol(w, first, p)).body.twoStep, true, 'on by default');
+    const r = await w.go('password', { username: 'lisa', password: 'l-pass' });
+    assert.deepEqual([r.status, r.body.code, r.body.ok, r.body.user, r.body.token], [403, 'second', false, undefined, undefined]); assert.equal(w.sessions.size, before, 'no session is opened'); assert.deepEqual(r.body.options.allowCredentials.map((c) => c.id), [b64u(u8(p.id))]);
+    assert.equal((await w.go('password', { username: 'lisa', password: 'bad' })).body.code, 'wrong', 'a wrong password learns nothing');
+    assert.equal((await w.go('login_finish', { credential: p.get(r.body.options.challenge, { signer: q }) })).status, 401); await signIn2(w, p);
+    assert.equal((await w.go('password', { username: 'master', password: 'm-pass' })).status, 200, 'someone without one still uses the password');
+  },
+  async 'the switch: on needs nothing, off needs the passkey'() {
+    const w = world(), p = new Phone(), s = await signIn(w), off = (x) => w.go('two_step', { session: s, on: false, ...x });
+    assert.equal((await off()).body.code, 'none'); await enrol(w, s, p); const m = new Phone(), ms = await signIn(w, 'master', 'm-pass'); await enrol(w, ms, m);
+    assert.equal((await off()).body.code, 'passkey'); assert.equal((await off({ password: 'l-pass' })).body.code, 'passkey'); assert.equal((await off({ proof: await proofFor(w, s, m) })).status, 401); assert.equal((await off({ proof: await proofFor(w, s, p, { flags: 0x19 }) })).status, 400);
+    assert.equal(w.t.mw_password_alone.length, 0); assert.equal((await off({ proof: await proofFor(w, s, p) })).body.twoStep, false); assert.equal((await off()).status, 200, 'off twice is still off');
+    const alone = await signIn(w); assert.equal((await w.go('two_step', { session: alone, on: 'yes' })).status, 400); assert.equal((await w.go('two_step', { session: alone, on: true })).body.twoStep, true); assert.equal((await w.go('password', { username: 'lisa', password: 'l-pass' })).body.code, 'second');
+    await off({ proof: await proofFor(w, s, p) }); await w.go('remove', { session: s, id: w.t.mw_passkeys[0].id, password: 'l-pass' }); assert.equal(w.t.mw_password_alone.length, 0);
+    assert.equal((await enrol(w, s, new Phone())).body.twoStep, true, 'setting it up again turns it on again');
+  },
+  async 'a lost device: only an admin can reset it, with their own proof'() {
+    const w = world(), p = new Phone(), a = new Phone(), s = await signIn(w), boss = await signIn(w, 'master', 'm-pass'); await enrol(w, s, p); const reset = (session, x) => w.go('reset', { session, user: 'USR-003', ...x });
+    assert.equal((await reset(s, { password: 'l-pass' })).body.code, 'admin'); assert.equal((await w.go('reset', { session: s, user: 'USR-000', proof: await proofFor(w, s, p) })).body.code, 'admin');
+    assert.equal((await reset(boss)).body.code, 'confirm'); assert.equal((await reset(boss, { password: 'no' })).body.code, 'wrong'); await enrol(w, boss, a);
+    assert.equal((await reset(boss, { password: 'm-pass' })).body.code, 'passkey'); assert.equal((await reset(boss, { proof: await proofFor(w, boss, a, { signer: p }) })).body.code, 'passkey'); assert.equal((await w.go('reset', { session: boss, user: 'USR-000', proof: await proofFor(w, boss, a) })).status, 400); assert.equal(w.t.mw_passkeys.length, 2);
+    w.users['USR-001'] = { id: 'USR-001', username: 'maureen', role: 'admin', pw: 'x-pass' }; const mo = await signIn(w, 'maureen', 'x-pass'); assert.equal((await w.go('reset', { session: mo, user: 'USR-000', password: 'x-pass' })).body.code, 'admin', 'nobody resets the master login here');
+    assert.equal((await reset(boss, { proof: await proofFor(w, boss, a) })).body.removed, 1); assert.equal((await w.go('session', { session: s })).status, 401, 'the lost device is signed out');
+    await signIn(w); assert.equal((await w.go('login_finish', { credential: p.get(await beginLogin(w)) })).status, 404);
   },
   async 'odd signatures and unknown requests are refused, not crashed'() {
     assert.throws(() => derToRaw(u8([0x30, 2, 2, 0]))); assert.throws(() => derToRaw(u8([0x31, 0])));
