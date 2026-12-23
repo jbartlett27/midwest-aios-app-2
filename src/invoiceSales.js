@@ -45,16 +45,27 @@ export function issuedInvoices({ jobs, allJobs, lineItems, records, statuses, am
   const itemsByJob = new Map();
   for (const i of lineItems || []) { if (!itemsByJob.has(i.jobId)) itemsByJob.set(i.jobId, []); itemsByJob.get(i.jobId).push(i); }
   for (const job of jobs || []) {
-    if (byJob.has(job.id)) continue;
     const docNum = 'INV-' + tail(job.id) + '-' + tail(job.customer);
     const raw = statuses?.[docNum];
     const status = raw && typeof raw === 'object' ? raw.status : raw;
     const items = itemsByJob.get(job.id) || [];
-    const issued = !NOT_ISSUED.has(String(status || '')) || items.some((i) => num(i.qtyInvoiced) > 0) || job.paymentStatus === 'paid' || job.paymentStatus === 'partial';
-    const amount = cents(getJobFinancials(job.id)?.totalRevenue);
-    if (!issued || Math.abs(amount) < 0.005) continue;
+    const worth = cents(getJobFinancials(job.id)?.totalRevenue);
+    const billedByQty = cents(items.reduce((s, i) => s + num(i.unitPrice) * num(i.qtyInvoiced), 0));
+    if (byJob.has(job.id)) {
+      // Part of the job was invoiced outside the register (before it existed, or marked invoiced
+      // without filing one). That part is a sale too, with no invoice date of its own.
+      const filed = invoices.filter((x) => x.jobId === job.id).reduce((s, x) => s + x.amount, 0);
+      const missing = cents((job.paymentStatus === 'paid' ? Math.max(worth, billedByQty) : billedByQty) - filed);
+      if (missing > 0.5) invoices.push({ key: 'rest:' + job.id, invoiceNum: '', job, jobId: job.id, name: (job.name || '') + ' (invoiced, not in the register)', date: '', amount: missing });
+      continue;
+    }
+    // Emailing a proforma or credit memo also sets "sent", so "sent" alone proves nothing. Nor does
+    // a part payment: a deposit taken before invoicing is not a sale yet.
+    const hasDate = isBusinessDate(statuses?.[docNum + '__date']);
+    const issued = (status === 'sent' ? hasDate : !NOT_ISSUED.has(String(status || ''))) || billedByQty > 0 || job.paymentStatus === 'paid';
+    if (!issued || Math.abs(worth) < 0.005) continue;
     const date = [statuses?.[docNum + '__date'], ...items.map((i) => i.invoiceDate).filter(isBusinessDate).sort().reverse()].find(isBusinessDate) || '';
-    invoices.push({ key: 'job:' + job.id, invoiceNum: docNum, job, jobId: job.id, name: job.name || '', date, amount });
+    invoices.push({ key: 'job:' + job.id, invoiceNum: docNum, job, jobId: job.id, name: job.name || '', date, amount: worth });
   }
   return { invoices, duplicates };
 }

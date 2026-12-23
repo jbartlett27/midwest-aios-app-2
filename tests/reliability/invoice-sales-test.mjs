@@ -16,10 +16,14 @@ const MUTANTS = [
   ['App2.jsx', 'const totalRev=sales.total+sales.undatedTotal+manualRev,', 'const totalRev=pj.reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0)+manualRev,'],
   ['invoiceSales.js', "SALES_LABEL = '40000 Sales'", "SALES_LABEL = 'Job Revenue'"],
   ['invoiceSales.js', 'invoices.filter((i) => i.date && inRange(i.date))', 'invoices.filter((i) => i.date)'],
-  ['invoiceSales.js', 'if (byJob.has(job.id)) continue;', ''],
+  ['invoiceSales.js', 'if (byJob.has(job.id)) {', 'if (false) {'],
+  ['invoiceSales.js', 'if (missing > 0.5)', 'if (false)'],
+  ['invoiceSales.js', "job.paymentStatus === 'paid' ? Math.max(worth, billedByQty) : billedByQty", 'billedByQty'],
+  ['invoiceSales.js', "(status === 'sent' ? hasDate : ", '(false ? hasDate : '],
+  ['invoiceSales.js', "billedByQty > 0 || job.paymentStatus === 'paid'", "billedByQty > 0 || job.paymentStatus !== 'unpaid'"],
   ['invoiceSales.js', '&& filed > worth + 0.5', ''],
   ['invoiceSales.js', 'seen.has(same) &&', 'false &&'],
-  ['invoiceSales.js', 'if (!issued || Math.abs(amount) < 0.005) continue;', ''],
+  ['invoiceSales.js', 'if (!issued || Math.abs(worth) < 0.005) continue;', ''],
   ['invoiceSales.js', "const undated = invoices.filter((i) => !i.date)", "const undated = invoices.filter((i) => false)"],
   ['invoiceSales.js', '(!job && (known.has(r.jobId) || !seesAll))', 'false'],
   ['App3.jsx', 'fmt(jobViewRev)}</td>', 'fmt(totalRev)}</td>'],
@@ -112,6 +116,17 @@ assert.equal(invoiceSales({...source, records: [{id: 'x', jobId: 'JOB-A003', inv
 assert.equal(invoiceSales({...source, records: [{id: 'x', jobId: 'GONE', invoiceNum: '9', date: jan + '02', total: 5}], inRange: between(jan + '02', jan + '02')}).total, 5, 'an invoice outlives its deleted job');
 assert.equal(invoiceSales({...source, jobs: [jobs[0]], inRange: between(jan + '01', jan + '31')}).total, 600, 'a limited login sees only its own jobs');
 assert.deepEqual(issuedInvoices({jobs: null, records: null, statuses: null, amountOf: () => 0, getJobFinancials: () => null}), {invoices: [], duplicates: []}, 'no data is no sales');
+// Invoicing outside the register, deposits before invoicing, and emailed proformas.
+const one = (job, over) => { const r = invoiceSales({jobs: [job], lineItems: [], records: [], statuses: {}, amountOf: (x) => x.total, getJobFinancials: () => ({totalRevenue: 10000}), reportDate: (j) => j.createdDate, inRange: () => true, ...over}); return [r.total, r.undatedTotal]; };
+const reg = [{id: 'r', jobId: 'JOB-B1', invoiceNum: '1', date: jan + '05', total: 4000}], line = (q) => [{jobId: 'JOB-B1', unitPrice: 1000, qtyInvoiced: q}];
+assert.deepEqual(one(J('B1'), {records: reg, lineItems: line(10)}), [4000, 6000], 'invoiced quantities beyond the register are shown, not lost');
+assert.deepEqual(one(J('B1', {paymentStatus: 'paid'}), {records: reg}), [4000, 6000], 'a job paid in full was invoiced in full');
+assert.deepEqual(one(J('B1'), {records: reg, lineItems: line(4)}), [4000, 0], 'the part not invoiced yet is not a sale');
+assert.deepEqual(one(J('B1', {paymentStatus: 'partial'})), [0, 0], 'a deposit before invoicing is not a sale');
+const doc = 'INV-' + 'JOBB1'.slice(-4) + '-CB1';
+assert.deepEqual(one(J('B1'), {statuses: {[doc]: 'sent', [doc + '__proforma__date']: jan + '05'}}), [0, 0], 'an emailed proforma is not a sale');
+assert.deepEqual(one(J('B1'), {statuses: {[doc]: 'sent', [doc + '__date']: jan + '05'}}), [10000, 0], 'a sent invoice with its invoice date is');
+assert.deepEqual(one(J('B1'), {statuses: {[doc]: 'approved'}}), [0, 10000], 'an approved invoice with no date is kept apart');
 console.log('PASS invoice sales: by invoice date, once each, undated kept apart');
 
 const props = {
