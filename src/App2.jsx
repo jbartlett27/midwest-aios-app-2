@@ -12,6 +12,7 @@ import { ingestCatalog as ciIngest, normalizeCatalogEdition as ciEdition, fetchC
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch } from './session.js';
+import { ResetPasskey } from './passkeys.jsx';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, invoiceAmount, isSalesRep, isoDay, openLink, parseInvoiceRecords, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
@@ -6514,6 +6515,7 @@ function UserMgmtPage({notify,reps,vendors,customSops,addSop,deleteSop,savePlann
           {/* Password change for password users */}
           {u.source!=="clerk"&&<div style={{marginTop:12}}><button onClick={()=>setChangingPw(changingPw===u.id?null:u.id)} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #333",background:"transparent",color:"#a3a3a3",fontSize:11,cursor:"pointer",fontFamily:"inherit"}}>Change Password</button>
           {changingPw===u.id&&<div style={{marginTop:8,display:"flex",gap:8,alignItems:"center"}}><input id={"pw-"+u.id} type="password" placeholder="New password" style={{flex:1,padding:"8px 12px",background:"#000",border:"1px solid rgba(255,255,255,0.08)",borderRadius:8,color:"#f0f0f0",fontSize:13,fontFamily:"inherit",outline:"none"}}/><Btn onClick={async()=>{const pw=document.getElementById("pw-"+u.id)?.value;if(!pw||pw.length<8){notify("Password must be at least 8 characters");return}const res=await db.saveUser({...u,password:pw});if(res?.ok){notify("Password updated for "+u.name);setChangingPw(null)}else{notify(res?.code==="signin"?"Sign out and sign in again, then try that once more":"Error updating password")}}}>Save</Btn></div>}</div>}
+          {u.source!=="clerk"&&u.id!=="USR-000"&&<ResetPasskey user={u} notify={notify}/>}
 
 
           {/* Clerk user info */}

@@ -13,7 +13,10 @@
 //   >> a challenge is random, five minutes, single use: taking it is a DELETE that returns the row.
 //   >> Face ID, Touch ID or the device passcode is required (user verification), the page must be Midwest's own, and the
 //      signature must check out with the stored PUBLIC key. A fingerprint or face never leaves the device.
-//   >> adding a passkey needs a sign-in from the last 15 minutes, the password again, or a passkey already on the account.
+//   >> adding a passkey needs a sign-in from the last 15 minutes, a passkey already on the account, or (only while the
+//      password still opens the login alone) the password again.
+//   >> once a person has a passkey, a right password (or Google) is only half: the answer is 'second' and the passkey must
+//      follow. Each person can switch that off for themselves, with their passkey. An admin can reset a lost device.
 //   >> a passkey signs in only its own account. The caller never names who they are.
 //   >> nothing here logs a password, a token, a challenge or a key.
 
@@ -167,12 +170,33 @@ export async function handle(deps, op, body, ip) {
   const str = (x, max) => (typeof x === 'string' && x.length <= max ? x : '');
   const signedIn = async (user) => { const { session_age: _age, ...u } = user; return ok({ user: u, token: await deps.token(u) }); };
 
+  const begin = async (purpose, userId) => {
+    const challenge = b64u(crypto.getRandomValues(new Uint8Array(32))), t = deps.now();
+    await deps.rest('DELETE', 'mw_passkey_challenges?expires_at=lt.' + enc(new Date(t).toISOString()));
+    await deps.rest('POST', 'mw_passkey_challenges', { id: await challengeId(challenge), purpose, user_id: userId || null, expires_at: new Date(t + CHALLENGE_TTL_MS).toISOString() });
+    return challenge;
+  };
+  const credsOf = (id) => deps.rest('GET', 'mw_passkeys?user_id=eq.' + enc(id) + '&select=id,label,method,provider,backed_up,created_at,last_used_at,transports&order=created_at.asc');
+  // Does this person's password still open the login by itself? Yes with no passkey, or when they chose that.
+  const passwordAlone = async (id, list) => !list.length || (await deps.rest('GET', 'mw_password_alone?user_id=eq.' + enc(id) + '&select=user_id')).length > 0;
+  const asked = (challenge, list) => ({ challenge, rpId: C.rpId, timeout: CHALLENGE_TTL_MS, userVerification: 'required',
+    allowCredentials: list.map((c) => ({ type: 'public-key', id: c.id, ...(c.transports && c.transports.length ? { transports: c.transports } : {}) })) });
+  const open = async (id) => { const user = await deps.rpc('mw_session_open', { p_user: id }); return user ? signedIn(user) : EXPIRED(); };
+  // The password or the Google sign-in was right. No session exists until the passkey has answered too (login_finish).
+  const firstHalf = async (id) => {
+    const list = await credsOf(id);
+    if (await passwordAlone(id, list)) return open(id);
+    const r = no(403, 'Now confirm with Face ID or Touch ID. If nothing opens, refresh this page and sign in again.', 'second');
+    r.body.options = asked(await begin('login'), list);
+    return r;
+  };
+
   if (op === 'password') {
     const username = str(b.username, 80).trim().toLowerCase(), password = str(b.password, 200);
     if (!username || !password) return no(400, 'Enter username and password');
     if (!(await gate('pw:ip:' + ip, 60)) || !(await gate('pw:' + username + ':' + ip, 10)) || !(await gate('pw:' + username, 40))) return LIMIT();
-    const user = await deps.rpc('mw_login', { p_username: username, p_password: password });
-    return user && user.id ? signedIn(user) : no(401, 'Invalid username or password', 'wrong');
+    const user = await deps.rpc('mw_check_login', { p_username: username, p_password: password });
+    return user && user.id ? firstHalf(user.id) : no(401, 'Invalid username or password', 'wrong');
   }
 
   if (op === 'clerk') {
@@ -182,8 +206,7 @@ export async function handle(deps, op, body, ip) {
     if (!c) return no(401, 'That Google or Apple sign-in could not be checked. Try again.');
     const [link] = await deps.rest('GET', 'mw_clerk_links?clerk_sub=eq.' + enc(c.sub) + '&select=user_id');
     if (!link) return no(403, 'That Google or Apple account is not linked to a Midwest login. Sign in with your username.', 'unlinked');
-    const user = await deps.rpc('mw_session_open', { p_user: link.user_id });
-    return user ? signedIn(user) : EXPIRED();
+    return firstHalf(link.user_id);
   }
 
   if (op === 'server') {
@@ -193,12 +216,6 @@ export async function handle(deps, op, body, ip) {
   }
 
   // ── passkeys ──
-  const begin = async (purpose, userId) => {
-    const challenge = b64u(crypto.getRandomValues(new Uint8Array(32))), t = deps.now();
-    await deps.rest('DELETE', 'mw_passkey_challenges?expires_at=lt.' + enc(new Date(t).toISOString()));
-    await deps.rest('POST', 'mw_passkey_challenges', { id: await challengeId(challenge), purpose, user_id: userId || null, expires_at: new Date(t + CHALLENGE_TTL_MS).toISOString() });
-    return challenge;
-  };
   const take = async (challenge, purpose, userId) => {
     const [row] = await deps.rest('DELETE', 'mw_passkey_challenges?id=eq.' + (await challengeId(challenge)) + '&purpose=eq.' + purpose + '&expires_at=gt.' + enc(new Date(deps.now()).toISOString()));
     return !!row && (row.user_id || null) === (userId || null);
@@ -234,32 +251,34 @@ export async function handle(deps, op, body, ip) {
   if (op === 'login_finish') {
     if (!(await gate('pk:finish:' + ip, 30))) return LIMIT();
     const a = await assertion('login', b.credential, null); if (a.fail) return a.fail;
-    const user = await deps.rpc('mw_session_open', { p_user: a.userId });
-    return user ? signedIn(user) : EXPIRED();
+    return open(a.userId);
   }
 
   // Everything below is for the person whose session this is.
   const me = await deps.rpc('mw_session_user', { p_session: str(b.session, 64) });
   if (!me || !me.id) return EXPIRED();
-  const creds = () => deps.rest('GET', 'mw_passkeys?user_id=eq.' + enc(me.id) + '&select=id,label,method,provider,backed_up,created_at,last_used_at,transports&order=created_at.asc');
-  const status = async () => ok({ passkeys: (await creds()).map((c) => ({ id: c.id, label: c.label, method: c.method, provider: c.provider, synced: c.backed_up, createdAt: c.created_at, lastUsedAt: c.last_used_at })) });
-  // Adding or removing a way in: a sign-in from the last 15 minutes, the password again, or a passkey already here.
+  const creds = () => credsOf(me.id);
+  const status = async () => { const list = await creds(); return ok({ twoStep: !(await passwordAlone(me.id, list)), passkeys: list.map((c) => ({ id: c.id, label: c.label, method: c.method, provider: c.provider, synced: c.backed_up, createdAt: c.created_at, lastUsedAt: c.last_used_at })) }); };
+  // Adding or removing a way in. The password counts only while it still opens the login alone: where it is half of the
+  // sign-in, it is not enough to take the other half away.
+  let half = false;
   const proven = async (removing) => {
     if (!removing && Number(me.session_age) <= RECENT_SIGNIN_S) return true;
     if (b.proof) { const a = await assertion('verify', b.proof, me.id); if (!a.fail) return true; }
+    half = !(await passwordAlone(me.id, await creds())); if (half) return false;
     const password = str(b.password, 200);
     if (!password || !(await gate('pw:' + me.username, 40)) || !(await gate('pw:again:' + me.id, 10))) return false;
     const u = await deps.rpc('mw_check_login', { p_username: me.username, p_password: password });
     return !!u && u.id === me.id;
   };
-  const askAgain = async () => no(403, 'Confirm it is you first.', b.password ? 'wrong' : 'confirm');
+  const askAgain = async () => (half ? no(403, 'Confirm with Face ID or Touch ID on a device you already set up. Lost it? Ask an admin to reset your Face ID.', 'passkey') : no(403, 'Confirm it is you first.', b.password ? 'wrong' : 'confirm'));
 
   if (op === 'session') return signedIn(me);
   if (op === 'signout') { await deps.rpc('mw_session_close', { p_session: b.session }); return ok({}); }
   if (op === 'status') return status();
   if (op === 'verify_begin') {
     const list = await creds(); if (!list.length) return no(404, 'There is no passkey on your login yet.', 'none');
-    return ok({ options: { challenge: await begin('verify', me.id), rpId: C.rpId, timeout: CHALLENGE_TTL_MS, userVerification: 'required', allowCredentials: list.map((c) => ({ type: 'public-key', id: c.id })) } });
+    return ok({ options: asked(await begin('verify', me.id), list) });
   }
   if (op === 'register_begin') {
     const list = await creds();
@@ -295,7 +314,31 @@ export async function handle(deps, op, body, ip) {
     const id = str(b.id, 1400); if (!/^[A-Za-z0-9_-]{16,1400}$/.test(id)) return no(400, 'Which passkey?');
     if (!(await proven(true))) return askAgain();
     await deps.rest('DELETE', 'mw_passkeys?id=eq.' + enc(id) + '&user_id=eq.' + enc(me.id));
+    if (!(await creds()).length) await deps.rest('DELETE', 'mw_password_alone?user_id=eq.' + enc(me.id));   // set up again = on again
     return status();
+  }
+  // The switch. Turning it on makes the login harder to open, so being signed in is enough. Turning it off needs the passkey.
+  if (op === 'two_step') {
+    if (typeof b.on !== 'boolean') return no(400, 'On or off?');
+    const list = await creds(); if (!list.length) return no(400, 'Set up Face ID or Touch ID first.', 'none');
+    if (!b.on && !(await passwordAlone(me.id, list))) {
+      const a = b.proof ? await assertion('verify', b.proof, me.id) : null;
+      if (!a) return no(403, 'Confirm with Face ID or Touch ID to switch this off.', 'passkey');
+      if (a.fail) return a.fail;
+      await deps.rest('POST', 'mw_password_alone', { user_id: me.id });
+    }
+    if (b.on) await deps.rest('DELETE', 'mw_password_alone?user_id=eq.' + enc(me.id));
+    return status();
+  }
+  // A colleague lost their device. Admins only, with the admin's own passkey (or password, while it opens their login alone).
+  if (op === 'reset') {
+    const id = str(b.user, 128);
+    if (me.role !== 'admin') return no(403, 'Only an admin can reset a sign-in.', 'admin');
+    if (!id || id === me.id) return no(400, 'Use Your sign-in to change your own.');
+    if (id === 'USR-000') return no(403, 'The master login cannot be reset here.', 'admin');
+    if (!(await gate('reset:' + me.id, 20))) return LIMIT();
+    if (!(await proven(true))) return askAgain();
+    return ok({ removed: await deps.rpc('mw_passkey_reset', { p_user: id }) });
   }
   return no(400, 'Unknown request.');
 }

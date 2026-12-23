@@ -9,7 +9,7 @@ run(['furnishings-cost-test.mjs']);for(let i=0;i<20;i++)run(['furnishings-cost-t
 for(const tz of ['UTC','America/Chicago'])run(['invoice-sales-test.mjs'],{env:{TZ:tz}});for(let i=0;i<23;i++)run(['invoice-sales-test.mjs','--mutant',String(i)],{fail:true});
 run(['file-index-test.mjs']);run(['files-brain-test.mjs']);run(['vendor-catalog-test.mjs']);run(['catalog-ingest-test.mjs']);run(['catalog-api-test.mjs']);run(['vendor-catalog-brain-test.mjs']);
 run(['brain-grounding-test.mjs']);for(let i=0;i<9;i++)run(['brain-grounding-test.mjs','--mutant',String(i)],{fail:true});
-run(['sign-in-service-test.mjs']);run(['sign-in-app-test.mjs']);for(let i=0;i<18;i++)run(['sign-in-app-test.mjs','--mutant',String(i)],{fail:true});
+run(['sign-in-service-test.mjs']);for(let i=0;i<9;i++)run(['sign-in-service-test.mjs','--mutant',String(i)],{fail:true});run(['sign-in-app-test.mjs']);for(let i=0;i<23;i++)run(['sign-in-app-test.mjs','--mutant',String(i)],{fail:true});
 run(['enterprise-network-test.mjs']);for(let i=0;i<39;i++)run(['enterprise-network-test.mjs','--mutant',String(i)],{fail:true});
 run(['view-as-test.mjs']);for(let i=0;i<9;i++)run(['view-as-test.mjs','--mutant',String(i)],{fail:true});
 run(['enterprise-wake-test.mjs']);for(let i=0;i<9;i++)run(['enterprise-wake-test.mjs','--mutant',String(i)],{fail:true});
