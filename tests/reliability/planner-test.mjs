@@ -206,7 +206,8 @@ for(const p of [{name:"Bobby's School",company:'The ABC Schools, Inc.'},{email:'
  assert.deepEqual([two.url,two.hooked],['https://calendly.com/jlindner',true],'several events: the rep\'s own page; connected before: still on');
  await assert.rejects(P.connectCalendly({env,token:'u'.repeat(40),fetcher:cal()}),(e)=>e.status===400&&/did not accept/.test(e.message),'a wrong token gets a plain answer');
  await assert.rejects(P.connectCalendly({env,token:'short',fetcher:cal()}),(e)=>e.status===400,'nothing that is not a token is sent to Calendly');
- const Hc=P.planHandler(env,{db,fetch:cal()});const rc={code:0,body:null,setHeader(){},status(c){this.code=c;return this},json(b){this.body=b;return this}};
+ const shut={code:0,body:null,headers:{},setHeader(k,v){this.headers[k]=v},status(c){this.code=c;return this},json(b){this.body=b;return this}};await P.planHandler(env,{db,fetch:cal()})({method:'POST',query:{op:'calendly-connect'},headers:{'x-forwarded-for':'7.7.7.8'},body:{token:'u'.repeat(40)}},shut);assert.deepEqual([shut.code,shut.body.code],[401,'signin'],'connecting a calendar is for signed-in staff');
+ const Hc=P.planHandler(env,{db,fetch:cal(),staff:async()=>({role:'admin'})});const rc={code:0,body:null,setHeader(){},status(c){this.code=c;return this},json(b){this.body=b;return this}};
  await Hc({method:'POST',query:{op:'calendly-connect'},headers:{'x-forwarded-for':'7.7.7.7'},body:{token:'u'.repeat(40)}},rc);
  assert.deepEqual([rc.code,/did not accept/.test(rc.body.error)],[400,true],'the settings page shows Calendly\'s refusal in plain words');
  // A booking on a calendar no rep connected leaves the card alone.

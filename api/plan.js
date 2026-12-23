@@ -21,19 +21,20 @@ import { PLANNER_VENDOR_POLICY_ID, includesPlannerWords, parseVendorPolicy, plan
 import { catalogRecords, loadCatalog, searchCatalog, getProduct } from '../src/vendorCatalog.js';
 import { publicCatalogs, publicProduct, cleanPlanItem } from '../src/planCatalog.js';
 import { findDuplicateProspect, normProspectEmail } from '../src/prospectKeys.js';
-import { cleanAttachments, downloadUrl, authHeaders, kindOf, KIND_LABEL, sizeLabel } from '../src/planner/attachments.js';
+import { requireStaff, serverKey, dbHeaders, ANON } from './_staff.js';
+import { cleanAttachments, downloadUrl, kindOf, KIND_LABEL, sizeLabel } from '../src/planner/attachments.js';
 
 const SB = 'https://kogjthgceejpzxnekprr.supabase.co';
-const ANON = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo';
-const H = { apikey: ANON, Authorization: 'Bearer ' + ANON };
 const plain = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 const str = (v, n) => String(v == null ? '' : v).replace(/[\u0000-\u001f]+/g, ' ').trim().slice(0, n);
 export const SETTINGS_ID = 'PLANNER_SETTINGS';
 
-// ---- small database door (the same public key the Midwest app uses) ----
-export function makeDb(fetcher = fetch) {
+// ---- small database door, opened with this server's own login (api/_staff.js). Nobody is signed in on the public planner,
+// so the browser never reads a Midwest record: it only gets what the answers below choose to say. ----
+export function makeDb(fetcher = fetch, key = async () => ANON) {
+  let H = null; const head = async () => (H || (H = dbHeaders(await key())));
   const rest = async (path, init = {}) => {
-    const r = await fetcher(SB + '/rest/v1/' + path, { ...init, headers: { ...H, 'Content-Type': 'application/json', ...(init.headers || {}) }, signal: AbortSignal.timeout(10000) });
+    const r = await fetcher(SB + '/rest/v1/' + path, { ...init, headers: { ...(await head()), 'Content-Type': 'application/json', ...(init.headers || {}) }, signal: AbortSignal.timeout(10000) });
     if (!r.ok) throw new Error('db ' + r.status);
     const t = await r.text(); return t ? JSON.parse(t) : null;
   };
@@ -55,13 +56,13 @@ export function makeDb(fetcher = fetch) {
     spendAdd: async (cents) => Number(await rest('rpc/planner_spend_add', { method: 'POST', body: JSON.stringify({ p_cents: Math.ceil(cents) }) })) || 0,
     uploadPdf: async (bytes) => {
       const path = 'planner/' + new Date().toISOString().slice(0, 10) + '/' + randomBytes(16).toString('hex') + '.pdf';
-      const r = await fetcher(SB + '/storage/v1/object/vendor-invoices/' + path, { method: 'POST', headers: { ...H, 'Content-Type': 'application/pdf', 'x-upsert': 'false' }, body: bytes, signal: AbortSignal.timeout(20000) });
+      const r = await fetcher(SB + '/storage/v1/object/vendor-invoices/' + path, { method: 'POST', headers: { ...(await head()), 'Content-Type': 'application/pdf', 'x-upsert': 'false' }, body: bytes, signal: AbortSignal.timeout(20000) });
       if (!r.ok) throw new Error('upload ' + r.status);
       return SB + '/storage/v1/object/public/vendor-invoices/' + path;
     },
     // One planner attachment's bytes, by its exact path (the only read the public key has on that bucket).
     attachment: async (path) => {
-      const r = await fetcher(downloadUrl(path), { headers: H, signal: AbortSignal.timeout(20000) });
+      const r = await fetcher(downloadUrl(path), { headers: await head(), signal: AbortSignal.timeout(20000) });
       if (!r.ok) throw new Error('attachment ' + r.status);
       return Buffer.from(await r.arrayBuffer());
     },
@@ -518,8 +519,9 @@ function limited(ip, max, windowMs) {
 const readRaw = (req) => new Promise((ok, no) => { let s = ''; req.on('data', (d) => { s += d; if (s.length > 200000) no(new Error('too big')); }); req.on('end', () => ok(s)); req.on('error', no); });
 
 export function planHandler(env, deps = {}) {
-  const fetcher = deps.fetch || fetch; const db = deps.db || makeDb(fetcher);
+  const fetcher = deps.fetch || fetch;
   return async (req, res) => {
+    const db = deps.db || makeDb(fetcher, () => serverKey(req, fetcher));
     res.setHeader('Cache-Control', 'no-store'); res.setHeader('X-Content-Type-Options', 'nosniff');
     const op = String((req.query && req.query.op) || '');
     const ip = String((req.headers && (req.headers['x-forwarded-for'] || '')) || '').split(',')[0].trim() || 'unknown';
@@ -538,6 +540,7 @@ export function planHandler(env, deps = {}) {
       if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Use POST.' });
       const body = plain(req.body) ? req.body : (() => { try { return JSON.parse(req.body); } catch (e) { return {}; } })();
       if (op === 'calendly-connect') {
+        if (!(await (deps.staff || requireStaff)(req, res))) return;   // Midwest staff only
         if (limited(ip, 10, 10 * 60 * 1000)) return res.status(429).json({ ok: false, error: 'Please wait a minute and try again.' });
         const out = await connectCalendly({ env, token: body.token, fetcher });
         return res.status(200).json({ ok: true, ...out });
