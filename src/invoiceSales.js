@@ -14,6 +14,29 @@ const cents = (v) => Math.round(num(v) * 100) / 100;
 const NOT_ISSUED = new Set(['', 'new', 'drafted', 'void', 'deleted']);
 const lineKey = (r) => (Array.isArray(r.lines) && r.lines.length ? JSON.stringify(r.lines.map((l) => [l.lineItemId || l.description || '', num(l.qty), num(l.unitPrice)])) : '');
 
+// What a line sells for each: the job total uses a fixed line price when there is one.
+const priceEach = (i) => (num(i.priceExtended) > 0 ? num(i.priceExtended) / (num(i.qtyOrdered) || num(i.qtyInvoiced) || 1) : num(i.unitPrice));
+// Value of the quantities billed on a job that no registered invoice covers. Compared by quantity,
+// so an invoice total typed with a discount or freight never reads as a missing or extra sale.
+// An invoice with no lines, or lines since removed from the job, is credited by amount.
+function billedOutsideRegister(job, items, filed) {
+  const ids = new Set(items.map((i) => i.id)), covered = new Map();
+  let credit = 0;
+  for (const inv of filed) {
+    const lines = Array.isArray(inv.rawLines) ? inv.rawLines : [];
+    if (!lines.length) credit += inv.amount;
+    for (const l of lines) {
+      if (ids.has(l.lineItemId)) covered.set(l.lineItemId, (covered.get(l.lineItemId) || 0) + num(l.qty));
+      else credit += num(l.qty) * num(l.unitPrice);
+    }
+  }
+  const value = items.reduce((s, i) => {
+    const billed = job.paymentStatus === 'paid' ? Math.max(num(i.qtyOrdered), num(i.qtyInvoiced)) : num(i.qtyInvoiced);
+    return s + Math.max(0, billed - (covered.get(i.id) || 0)) * priceEach(i);
+  }, 0);
+  return cents(value - credit);
+}
+
 // Every issued invoice, whatever its date. The register (sops cat "Invoice") is the record. A job
 // invoiced before the register existed has one invoice, its invoice document, for the job total.
 // date is '' when no invoice date is on file; the caller never guesses one into Sales.
@@ -28,7 +51,7 @@ export function issuedInvoices({ jobs, allJobs, lineItems, records, statuses, am
     if (r.void === true || (!job && (known.has(r.jobId) || !seesAll))) continue;
     if (!byJob.has(r.jobId)) byJob.set(r.jobId, []);
     const date = resolveInvoiceDates({ invoiceNum: r.invoiceNum, docNum: r.docNum, record: r }, statuses, job?.terms, '').date;
-    byJob.get(r.jobId).push({ key: r.sopId || r.id, invoiceNum: r.invoiceNum || '', job, jobId: r.jobId, name: job?.name || r.jobName || '', date, amount: cents(amountOf(r)), lines: lineKey(r) });
+    byJob.get(r.jobId).push({ key: r.sopId || r.id, invoiceNum: r.invoiceNum || '', job, jobId: r.jobId, name: job?.name || r.jobName || '', date, amount: cents(amountOf(r)), lines: lineKey(r), rawLines: r.lines });
   }
   for (const [jobId, list] of byJob) {
     // The same invoice filed under two numbers: same job, date and lines, and together more than
@@ -50,19 +73,17 @@ export function issuedInvoices({ jobs, allJobs, lineItems, records, statuses, am
     const status = raw && typeof raw === 'object' ? raw.status : raw;
     const items = itemsByJob.get(job.id) || [];
     const worth = cents(getJobFinancials(job.id)?.totalRevenue);
-    const billedByQty = cents(items.reduce((s, i) => s + num(i.unitPrice) * num(i.qtyInvoiced), 0));
     if (byJob.has(job.id)) {
       // Part of the job was invoiced outside the register (before it existed, or marked invoiced
       // without filing one). That part is a sale too, with no invoice date of its own.
-      const filed = invoices.filter((x) => x.jobId === job.id).reduce((s, x) => s + x.amount, 0);
-      const missing = cents((job.paymentStatus === 'paid' ? Math.max(worth, billedByQty) : billedByQty) - filed);
+      const missing = billedOutsideRegister(job, items, invoices.filter((x) => x.jobId === job.id));
       if (missing > 0.5) invoices.push({ key: 'rest:' + job.id, invoiceNum: '', job, jobId: job.id, name: (job.name || '') + ' (invoiced, not in the register)', date: '', amount: missing });
       continue;
     }
     // Emailing a proforma or credit memo also sets "sent", so "sent" alone proves nothing. Nor does
     // a part payment: a deposit taken before invoicing is not a sale yet.
     const hasDate = isBusinessDate(statuses?.[docNum + '__date']);
-    const issued = (status === 'sent' ? hasDate : !NOT_ISSUED.has(String(status || ''))) || billedByQty > 0 || job.paymentStatus === 'paid';
+    const issued = (status === 'sent' ? hasDate : !NOT_ISSUED.has(String(status || ''))) || items.some((i) => num(i.qtyInvoiced) > 0) || job.paymentStatus === 'paid';
     if (!issued || Math.abs(worth) < 0.005) continue;
     const date = [statuses?.[docNum + '__date'], ...items.map((i) => i.invoiceDate).filter(isBusinessDate).sort().reverse()].find(isBusinessDate) || '';
     invoices.push({ key: 'job:' + job.id, invoiceNum: docNum, job, jobId: job.id, name: job.name || '', date, amount: worth });

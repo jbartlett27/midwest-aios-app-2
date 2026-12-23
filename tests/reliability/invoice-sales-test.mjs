@@ -18,9 +18,13 @@ const MUTANTS = [
   ['invoiceSales.js', 'invoices.filter((i) => i.date && inRange(i.date))', 'invoices.filter((i) => i.date)'],
   ['invoiceSales.js', 'if (byJob.has(job.id)) {', 'if (false) {'],
   ['invoiceSales.js', 'if (missing > 0.5)', 'if (false)'],
-  ['invoiceSales.js', "job.paymentStatus === 'paid' ? Math.max(worth, billedByQty) : billedByQty", 'billedByQty'],
+  ['invoiceSales.js', "job.paymentStatus === 'paid' ? Math.max(num(i.qtyOrdered), num(i.qtyInvoiced)) : num(i.qtyInvoiced)", 'num(i.qtyInvoiced)'],
+  ['invoiceSales.js', "billed - (covered.get(i.id) || 0)", 'billed'],
+  ['invoiceSales.js', "return cents(value - credit);", 'return cents(value);'],
+  ['invoiceSales.js', "num(i.priceExtended) > 0 ? ", 'false ? '],
   ['invoiceSales.js', "(status === 'sent' ? hasDate : ", '(false ? hasDate : '],
-  ['invoiceSales.js', "billedByQty > 0 || job.paymentStatus === 'paid'", "billedByQty > 0 || job.paymentStatus !== 'unpaid'"],
+  ['invoiceSales.js', "num(i.qtyInvoiced) > 0) || job.paymentStatus === 'paid'", "num(i.qtyInvoiced) > 0) || job.paymentStatus !== 'unpaid'"],
+  ['invoiceSales.js', "|| items.some((i) => num(i.qtyInvoiced) > 0) ||", '||'],
   ['invoiceSales.js', '&& filed > worth + 0.5', ''],
   ['invoiceSales.js', 'seen.has(same) &&', 'false &&'],
   ['invoiceSales.js', 'if (!issued || Math.abs(worth) < 0.005) continue;', ''],
@@ -118,10 +122,16 @@ assert.equal(invoiceSales({...source, jobs: [jobs[0]], inRange: between(jan + '0
 assert.deepEqual(issuedInvoices({jobs: null, records: null, statuses: null, amountOf: () => 0, getJobFinancials: () => null}), {invoices: [], duplicates: []}, 'no data is no sales');
 // Invoicing outside the register, deposits before invoicing, and emailed proformas.
 const one = (job, over) => { const r = invoiceSales({jobs: [job], lineItems: [], records: [], statuses: {}, amountOf: (x) => x.total, getJobFinancials: () => ({totalRevenue: 10000}), reportDate: (j) => j.createdDate, inRange: () => true, ...over}); return [r.total, r.undatedTotal]; };
-const reg = [{id: 'r', jobId: 'JOB-B1', invoiceNum: '1', date: jan + '05', total: 4000}], line = (q) => [{jobId: 'JOB-B1', unitPrice: 1000, qtyInvoiced: q}];
+const reg = [{id: 'r', jobId: 'JOB-B1', invoiceNum: '1', date: jan + '05', total: 4000}], line = (q, over) => [{id: 'L1', jobId: 'JOB-B1', unitPrice: 1000, qtyOrdered: 10, qtyInvoiced: q, ...over}];
+const lined = (qty, total, id = 'L1') => [{...reg[0], total, lines: [{lineItemId: id, qty, unitPrice: 1000}]}];
 assert.deepEqual(one(J('B1'), {records: reg, lineItems: line(10)}), [4000, 6000], 'invoiced quantities beyond the register are shown, not lost');
-assert.deepEqual(one(J('B1', {paymentStatus: 'paid'}), {records: reg}), [4000, 6000], 'a job paid in full was invoiced in full');
+assert.deepEqual(one(J('B1', {paymentStatus: 'paid'}), {records: lined(4, 4000), lineItems: line(0)}), [4000, 6000], 'a job paid in full was invoiced in full');
 assert.deepEqual(one(J('B1'), {records: reg, lineItems: line(4)}), [4000, 0], 'the part not invoiced yet is not a sale');
+assert.deepEqual(one(J('B1'), {records: lined(10, 9500), lineItems: line(10)}), [9500, 0], 'a discounted invoice for every line leaves nothing over');
+assert.deepEqual(one(J('B1'), {records: lined(4, 4500), lineItems: line(10)}), [4500, 6000], 'freight on one invoice does not hide part of another');
+assert.deepEqual(one(J('B1'), {records: lined(10, 10000, 'OLD'), lineItems: line(10)}), [10000, 0], 'a line re-entered on the job is not billed twice');
+assert.deepEqual(one(J('B1'), {records: lined(1, 2500), lineItems: line(2, {unitPrice: 0, priceExtended: 5000, qtyOrdered: 2})}), [2500, 2500], 'a fixed line price is used');
+assert.deepEqual(one(J('B1'), {lineItems: line(1, {unitPrice: 0, priceExtended: 10000, invoiceDate: jan + '09'})}), [10000, 0], 'a line with only a fixed price is still an invoice');
 assert.deepEqual(one(J('B1', {paymentStatus: 'partial'})), [0, 0], 'a deposit before invoicing is not a sale');
 const doc = 'INV-' + 'JOBB1'.slice(-4) + '-CB1';
 assert.deepEqual(one(J('B1'), {statuses: {[doc]: 'sent', [doc + '__proforma__date']: jan + '05'}}), [0, 0], 'an emailed proforma is not a sale');

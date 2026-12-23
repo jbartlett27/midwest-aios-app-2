@@ -14,4 +14,4 @@ Root cause: the old "Job Revenue" line added up whole jobs, invoiced or not, und
 
 Known limits: job costs still follow the job date, so a period can carry cost for jobs that have not been invoiced. The statement prints that amount. Credit memos are not in the invoice register, so they do not reduce Sales.
 
-`tests/reliability/invoice-sales-test.mjs` covers the calculation, the page, the PDF, the Overview, Margins and the Brain with synthetic records. Eighteen deliberate mutants must fail; the first restores the old job-total formula.
+`tests/reliability/invoice-sales-test.mjs` covers the calculation, the page, the PDF, the Overview, Margins and the Brain with synthetic records. Twenty-two deliberate mutants must fail; the first restores the old job-total formula.
