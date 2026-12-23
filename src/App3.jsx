@@ -1,27 +1,29 @@
 import DateInput from './DateInput.jsx';
 import { poBillAmount } from './poBill.js';
 import { readDocumentStatuses } from './documentStatuses.js';
+import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
+import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch } from './session.js';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
-import { AnimNum, AnimatedNumber, BANK_LIABILITY_CATEGORIES, BANK_REVIEW_QUEUE_ID, BANK_RULES_ID, BANK_RULE_DEFAULTS, BANK_STALE_BUNDLE_MSG, Badge, Bar, Btn, Card, Header, I, applyBankRules, bankCategoryType, bankCheckNumber, bankChecksMatch, bankSyncBundleIsCurrent, bankTxnAcctKey, bankTxnFingerprint, commissionEarned, fmt, inputStyle, parseBankRules, parseLocalDate, planPlaidImport, shipKey, statusColor } from "./App.jsx";
+import { AnimNum, AnimatedNumber, BANK_LIABILITY_CATEGORIES, BANK_REVIEW_QUEUE_ID, BANK_RULES_ID, BANK_RULE_DEFAULTS, BANK_STALE_BUNDLE_MSG, Badge, Bar, Btn, Card, Header, I, applyBankRules, bankCategoryType, bankCheckNumber, bankChecksMatch, bankSyncBundleIsCurrent, bankTxnAcctKey, bankTxnFingerprint, commissionEarned, fmt, inputStyle, invoiceAmount, parseBankRules, parseInvoiceRecords, parseLocalDate, planPlaidImport, shipKey, statusColor } from "./App.jsx";
 // ---------------------------------------------------------------
 // Vendor bills (Sep 2026). A bill entered the way QuickBooks enters one: vendor,
 // bill date, due date, and category lines that must add up to the bill total.
 // The bill lives in sops as cat "VendorBill" and its lines flow into the P&L by
 // category ON THE BILL DATE (accrual). Paying a bill records a payment on the
 // bill and, when matched, stamps the bank-feed row with billId and moves it to
-// the "Bill Payment" category, which is a movement category (like Transfer) so
+// Accounts Payable ("Bill Payment" until Dec 2026), a movement category (like Transfer) so
 // the same dollars are never counted twice. Record shape:
 // {id, vendorId, vendorName, ref, date, dueDate, memo, total,
 //  lines:[{category, amount, memo}],
 //  payments:[{id, date, amount, method, ref, txnId, txnDescription}],
 //  void, createdAt, createdBy}
 // ---------------------------------------------------------------
-const FIN_DEFAULT_CATEGORIES=['Uncategorized','Revenue - Product Sales','Revenue - Shipping','Revenue - Installation','COGS - Vendor Payments','COGS - Freight','Operating - Rent','Operating - Utilities','Operating - Insurance','Operating - Office Supplies','Operating - Commissions','Operating - Payroll','Operating - Marketing','Operating - Professional Services','Tax Payment','Transfer','Owner Draw','Owner Investment','Bill Payment','Refund','Other'];
-const BILL_PAYMENT_CATEGORY='Bill Payment';
+const FIN_DEFAULT_CATEGORIES=['Uncategorized','Revenue - Product Sales','Revenue - Shipping','Revenue - Installation','COGS - Vendor Payments',FURNISHINGS_CATEGORY,'COGS - Freight','Operating - Rent','Operating - Utilities','Operating - Insurance','Operating - Office Supplies','Operating - Commissions','Operating - Payroll','Operating - Marketing','Operating - Professional Services','Tax Payment','Transfer','Owner Draw','Owner Investment',ACCOUNTS_PAYABLE_CATEGORY,'Refund','Other'];
+const BILL_PAYMENT_CATEGORY=ACCOUNTS_PAYABLE_CATEGORY;
 const VENDOR_BILL_PREFIX='VB-';
 const _vbMoney=(n)=>{const v=Number(n);return isFinite(v)?Math.round(v*100)/100:0};
 const parseVendorBills=(customSops)=>(Array.isArray(customSops)?customSops:[]).filter(s=>s&&s.cat==='VendorBill').map(s=>{let d=null;try{d=JSON.parse(s.content)}catch{d=null}return d&&typeof d==='object'&&!Array.isArray(d)?{...d,id:s.id}:null}).filter(Boolean);
@@ -33,7 +35,7 @@ const billStatus=(b)=>{if(b&&b.void===true)return 'void';const t=billTotal(b);co
 // Categories a bill line may use: everything on the Financials list except the
 // revenue side, the movement categories and the placeholders. Card and loan payments
 // are balance-sheet movements (Sep 2026): a bill line filed there would vanish from the P&L.
-const billLineCategories=(categories)=>(Array.isArray(categories)?categories:[]).filter(c=>c&&!/^Revenue/i.test(c)&&!['Uncategorized','Transfer','Owner Draw','Owner Investment','Refund',BILL_PAYMENT_CATEGORY].includes(c)&&!BANK_LIABILITY_CATEGORIES.includes(c));
+const billLineCategories=(categories)=>(Array.isArray(categories)?categories:[]).filter(c=>c&&!/^Revenue/i.test(c)&&!['Uncategorized','Transfer','Owner Draw','Owner Investment','Refund',BILL_PAYMENT_CATEGORY,VENDOR_PAYMENT_CATEGORY].includes(c)&&!BANK_LIABILITY_CATEGORIES.includes(c));
 // Amount already linked to bill payments, per bank transaction id, across every
 // live bill. A check that paid two bills is linked twice; its remaining unlinked
 // amount is what the next match can still claim.
@@ -43,7 +45,7 @@ const billLinkedByTxn=(bills)=>{const m={};(Array.isArray(bills)?bills:[]).forEa
 // a payee name is the strongest human signal after the amount), then closeness
 // in date to the due date and the bill date. Rows already fully linked drop out; a vendor bill only ever
 // matches money going OUT.
-const rankBankMatches=(txns,bill,wantAmount,linkedMap,query)=>{const q=String(query||'').trim().toLowerCase();const vendor=String((bill&&bill.vendorName)||'').toLowerCase();const vWords=vendor.split(/[^a-z0-9]+/).filter(w=>w.length>2);const want=_vbMoney(wantAmount);const due=parseLocalDate(bill&&bill.dueDate)||parseLocalDate(bill&&bill.date);const bd=parseLocalDate(bill&&bill.date);const out=[];(Array.isArray(txns)?txns:[]).forEach(t=>{if(!t||t.type!=='expense')return;const amt=_vbMoney(t.amount);if(amt<=0)return;const remaining=_vbMoney(amt-((linkedMap&&linkedMap[t.id])||0));if(remaining<=0.005)return;const desc=String(t.description||'').toLowerCase();if(q&&!desc.includes(q)&&!String(t.date||'').includes(q)&&!String(amt).includes(q))return;let score=0;const exact=want>0&&(Math.abs(remaining-want)<0.005||Math.abs(amt-want)<0.005);if(exact)score+=100;const td=parseLocalDate(t.date);if(td){const ref=due||bd;if(ref){const days=Math.abs(Math.round((td-ref)/86400000));score+=Math.max(0,30-Math.min(30,days))}if(bd&&td<bd)score-=15}const dWords=desc.split(/[^a-z0-9]+/).filter(w=>w.length>2);if(vWords.some(w=>desc.includes(w))||vWords.some(w=>dWords.some(d=>d.slice(0,3)===w.slice(0,3))))score+=50;out.push({t,remaining,score,exact})});return out.sort((a,b)=>b.score-a.score||String(b.t.date||'').localeCompare(String(a.t.date||'')))};
+const rankBankMatches=(txns,bill,wantAmount,linkedMap,query)=>{const q=String(query||'').trim().toLowerCase();const vendor=String((bill&&bill.vendorName)||'').toLowerCase();const vWords=vendor.split(/[^a-z0-9]+/).filter(w=>w.length>2);const want=_vbMoney(wantAmount);const due=parseLocalDate(bill&&bill.dueDate)||parseLocalDate(bill&&bill.date);const bd=parseLocalDate(bill&&bill.date);const out=[];(Array.isArray(txns)?txns:[]).forEach(t=>{if(!t||(t.type!=='expense'&&t.category!==BILL_PAYMENT_CATEGORY))return;const amt=_vbMoney(t.amount);if(amt<=0)return;const remaining=_vbMoney(amt-((linkedMap&&linkedMap[t.id])||0));if(remaining<=0.005)return;const desc=String(t.description||'').toLowerCase();if(q&&!desc.includes(q)&&!String(t.date||'').includes(q)&&!String(amt).includes(q))return;let score=0;const exact=want>0&&(Math.abs(remaining-want)<0.005||Math.abs(amt-want)<0.005);if(exact)score+=100;const td=parseLocalDate(t.date);if(td){const ref=due||bd;if(ref){const days=Math.abs(Math.round((td-ref)/86400000));score+=Math.max(0,30-Math.min(30,days))}if(bd&&td<bd)score-=15}const dWords=desc.split(/[^a-z0-9]+/).filter(w=>w.length>2);if(vWords.some(w=>desc.includes(w))||vWords.some(w=>dWords.some(d=>d.slice(0,3)===w.slice(0,3))))score+=50;out.push({t,remaining,score,exact})});return out.sort((a,b)=>b.score-a.score||String(b.t.date||'').localeCompare(String(a.t.date||'')))};
 
 // The office's calendar date for a Date, as YYYY-MM-DD (never toISOString, which is UTC).
 const _finIso=(d)=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
@@ -237,13 +239,13 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   //      Transfer and stay off the P&L.
   // ---- Vendor bills: derived data and the write paths. Lines flow into the P&L by
   // category on the BILL date; open balances flow into Payables and the Balance
-  // Sheet; a matched bank payment is re-categorized to Bill Payment so it stays off
+  // Sheet; a matched bank payment is re-categorized to Accounts Payable so it stays off
   // every expense total. ----
   const vendorBillsAll=parseVendorBills(customSops);
   const vendorBills=vendorBillsAll.filter(b=>b.void!==true);
   const _billLinked=billLinkedByTxn(vendorBills);
   const _billInRange=(b)=>{const d=parseLocalDate(b&&b.date);return !!d&&d>=fromD&&d<=toD};
-  const billLinesInRange=vendorBills.filter(_billInRange).flatMap(b=>(Array.isArray(b.lines)?b.lines:[]).map((l,i)=>({id:'VBL-'+b.id+'-'+i,_billId:b.id,description:'Bill: '+(b.vendorName||'Vendor')+(b.ref?' #'+b.ref:'')+(l&&l.memo?' -- '+l.memo:''),date:b.date||'',category:(l&&l.category)||'Uncategorized',amount:String(_vbMoney(l&&l.amount)),type:'expense'})));
+  const billLinesInRange=vendorBills.filter(_billInRange).flatMap(b=>(Array.isArray(b.lines)?b.lines:[]).map((l,i)=>({id:'VBL-'+b.id+'-'+i,_billId:b.id,description:'Bill: '+(b.vendorName||'Vendor')+(b.ref?' #'+b.ref:'')+(l&&l.memo?' -- '+l.memo:''),date:b.date||'',category:billLineCategory((l&&l.category)||'Uncategorized'),amount:String(_vbMoney(l&&l.amount)),type:'expense'})));
   const vendorBillExpenses=_vbMoney(billLinesInRange.reduce((s,l)=>s+(parseFloat(l.amount)||0),0));
   const _finCustomCats=(()=>{const r=(customSops||[]).find(s=>s.id==='CUSTOM_CATEGORIES');if(!r)return[];try{const a=JSON.parse(r.content);return Array.isArray(a)?a:[]}catch{return[]}})();
   const _finCategories=[...FIN_DEFAULT_CATEGORIES,..._finCustomCats.filter(c=>!FIN_DEFAULT_CATEGORIES.includes(c))];
@@ -331,7 +333,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     if(billPay.txnId){
       txn=manualTxns.find(x=>x.id===billPay.txnId);
       if(!txn){notify('That bank transaction is no longer here -- pick another or record the payment without a match','error');return}
-      if(txn.type!=='expense'){notify('Only money going out can pay a bill','error');return}
+      if(txn.type!=='expense'&&txn.category!==BILL_PAYMENT_CATEGORY){notify('Only money going out can pay a bill','error');return}
       if(_isLockedDate(txn.date)){notify(_lockMsg(txn.date),'error');return}
       const remaining=_vbMoney(_vbMoney(txn.amount)-(_billLinked[txn.id]||0));
       if(amount>remaining+0.005){notify('Only '+fmt(remaining)+' of that bank transaction is still unassigned','error');return}
@@ -351,11 +353,15 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     if(pay.txnId){const other=vendorBills.some(o=>(o.payments||[]).some(p=>p.txnId===pay.txnId&&p.id!==pay.id));if(!other){const t=manualTxns.find(x=>x.id===pay.txnId);if(t&&t.billId){const {billId,billLinkedCategory,...rest}=t;_vbTxnWrite({...rest,category:billLinkedCategory||'Uncategorized'})}}}
     notify('Payment removed');
   };
-  const _plMovementCats=new Set(['Transfer','Owner Draw','Owner Investment',BILL_PAYMENT_CATEGORY]);
+  const _plMovementCats=new Set(['Transfer','Owner Draw','Owner Investment',BILL_PAYMENT_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
   // Also hard-exclude balance-sheet rows (asset/liability by type OR legacy category)
   // so no row can ever count in both the P&L and the Balance Sheet.
   const _isManualPL=t=>!t.plaidId&&!t.billId&&t.source!=='statement'&&!_plMovementCats.has(t.category)&&t.type!=='asset'&&t.type!=='liability'&&t.category!=='asset'&&t.category!=='liability';
-  const manualRevenue=filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
+  // A customer deposit pays an invoice that is already in Sales, so it settles Accounts
+  // Receivable and stays in Banking. Other income (commission income, refunds) still counts.
+  const depositsToAR=filteredManualTxns.filter(t=>_isManualPL(t)&&isCustomerDeposit(t));
+  const depositsToARTotal=depositsToAR.reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
+  const manualRevenue=filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)&&!isCustomerDeposit(t)).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const manualExpenses=filteredManualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)).reduce((s,t)=>s+(parseFloat(t.amount)||0),0)+vendorBillExpenses;
   // Asset/liability entries are keyed by TYPE (what the manual-entry Type selector
   // sets). The old category==='asset' test only matched rows whose category text was
@@ -363,10 +369,22 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   // Balance Sheet. Accept either for backward compatibility.
   const manualAssets=filteredManualTxns.filter(t=>t.type==='asset'||t.category==='asset').reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const manualLiabilities=filteredManualTxns.filter(t=>t.type==='liability'||t.category==='liability').reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
-  const totalRev=filteredJobs.reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0)+manualRevenue;
-  const totalCost=filteredJobs.reduce((s,j)=>s+getJobFinancials(j.id).totalCost,0)+manualExpenses;
+  const _finDocStatuses=readDocumentStatuses(jobs,customSops);
+  // Sales come from the invoices by invoice date (invoiceSales.js), the way QuickBooks counts them.
+  const sales=invoiceSales({jobs,allJobs:fCtx.allJobs,lineItems,records:parseInvoiceRecords(customSops),statuses:_finDocStatuses,amountOf:invoiceAmount,getJobFinancials,reportDate:_finReportDate,inRange:(iso)=>{const d=parseLocalDate(iso);return !!d&&d>=fromD&&d<=toD}});
+  const totalRev=sales.total+sales.undatedTotal+manualRevenue;
+  // Furnishings cost comes from the vendor bills on their bill dates, the way QuickBooks counts it
+  // (Dec 2026, see furnishingsCost.js), not from job costs or the checks that pay the bills.
+  const _bookedTxns=manualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)&&!(t.account&&_bankAcctMetaGlobal[t.account]&&_bankAcctMetaGlobal[t.account].excluded)&&(!_acctFilterActiveGlobal||_selectedAcctIdsGlobal.includes(t.account)));
+  const furnishings=furnishingsForPeriod(furnishingsBills({jobs,lineItems,vendors,statuses:_finDocStatuses,sops:customSops,booked:bookedEntries(_bookedTxns,vendorBills),shipKey}),dateFrom,dateTo);
+  const totalCost=furnishings.total+manualExpenses;
   const grossProfit=totalRev-totalCost;
   const grossMargin=totalRev>0?(grossProfit/totalRev*100):0;
+  // The job-by-job views (Margins, Top Customers, Collection Rate) keep adding up whole jobs.
+  const jobViewRev=filteredJobs.reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0)+manualRevenue+depositsToARTotal;
+  const jobViewCost=filteredJobs.reduce((s,j)=>s+getJobFinancials(j.id).totalCost,0)+manualExpenses;
+  const jobViewProfit=jobViewRev-jobViewCost;
+  const jobViewMargin=jobViewRev>0?(jobViewProfit/jobViewRev*100):0;
   const paidRev=filteredJobs.filter(j=>j.paymentStatus==="paid").reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);
   const partialRev=filteredJobs.filter(j=>j.paymentStatus==="partial").reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);
   const unpaidRev=filteredJobs.filter(j=>j.paymentStatus==="unpaid"||!j.paymentStatus).reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);
@@ -385,7 +403,6 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   // _stableNumFin and _finDocStatuses were previously declared further down (AP
   // section); they are declared here instead so the AR block can use them too.
   const _stableNumFin=(prefix,a,b)=>prefix+(a||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase()+'-'+(b||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase();
-  const _finDocStatuses=readDocumentStatuses(jobs,customSops);
   const _jobInvoiced=(j,f)=>{if((f.totalInvoiced||0)>0)return true;const raw=_finDocStatuses[_stableNumFin('INV-',j.id,j.customer)];const st=(raw&&typeof raw==='object')?raw.status:raw;return !!st&&st!=='new';};
   const arAging={current:0,t30:0,t60:0,t90:0,over90:0};
   filteredJobs.filter(j=>j.paymentStatus!=="paid").forEach(j=>{const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return;const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);const days=Math.floor((now-inv)/86400000);if(days<=0)arAging.current+=f.totalRevenue;else if(days<=30)arAging.t30+=f.totalRevenue;else if(days<=60)arAging.t60+=f.totalRevenue;else if(days<=90)arAging.t90+=f.totalRevenue;else arAging.over90+=f.totalRevenue});
@@ -508,15 +525,29 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
 
 
   // Vendor spend breakdown
-  const vendorSpend=vendors.map(v=>{const spend=filteredItems.filter(i=>i.vendor===v.id).reduce((s,i)=>s+i.unitCost*i.qtyOrdered,0);return{name:v.name,spend,pct:totalCost>0?(spend/totalCost*100):0}}).filter(v=>v.spend>0).sort((a,b)=>b.spend-a.spend);
+  const vendorSpend=vendors.map(v=>{const spend=filteredItems.filter(i=>i.vendor===v.id).reduce((s,i)=>s+i.unitCost*i.qtyOrdered,0);return{name:v.name,spend,pct:jobViewCost>0?(spend/jobViewCost*100):0}}).filter(v=>v.spend>0).sort((a,b)=>b.spend-a.spend);
   // ---- Statement groupings, shared by the on-screen P&L / Balance Sheet and their
   // PDF exports so both always show identical numbers. ----
-  const jobRevTotal=totalRev-manualRevenue;
-  const jobCostTotal=totalCost-manualExpenses;
-  const _vendorSpendSum=vendorSpend.reduce((s,v)=>s+v.spend,0);
-  const _jobCostAdj=jobCostTotal-_vendorSpendSum; // credits + standalone bills + rounding
-  const pnlRevCats=(()=>{const m={};filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)).forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Revenue';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
-  const pnlExpCats=(()=>{const m={};[...filteredManualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)),...billLinesInRange].forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Expenses';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
+  const _invoiceSub=(n)=>n+' invoice'+(n!==1?'s':'');
+  // What the reader needs to trust the Sales line; the page and the PDF print the same notes.
+  const pnlNotes=[
+    depositsToAR.length?depositsToAR.length+' customer deposit'+(depositsToAR.length!==1?'s':'')+' totaling '+fmt(depositsToARTotal)+' applied to Accounts Receivable, kept in Banking and not counted as income.':'',
+    sales.undated.length?_invoiceSub(sales.undated.length)+' totaling '+fmt(sales.undatedTotal)+' with no invoice date, listed apart from '+SALES_LABEL+' under the delivery or job date. Entering the invoice date in Documents moves the amount into '+SALES_LABEL+'.':'',
+    ...sales.duplicates.map(d=>'Invoice #'+d.invoiceNum+' ('+fmt(d.amount)+') repeats another invoice on '+(d.name||d.jobId)+' and is counted once.'),
+  ].filter(Boolean);
+  const pnlRevCats=(()=>{const m={};filteredManualTxns.filter(t=>t.type==='revenue'&&_isManualPL(t)&&!isCustomerDeposit(t)).forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Revenue';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
+  const _pnlExpAll=(()=>{const m={};[...filteredManualTxns.filter(t=>t.type==='expense'&&_isManualPL(t)),...billLinesInRange].forEach(t=>{const c=(t.category&&t.category!=='Uncategorized')?t.category:'Uncategorized Expenses';if(!m[c])m[c]={name:c,total:0,txns:[]};m[c].total+=parseFloat(t.amount)||0;m[c].txns.push(t);});return Object.values(m).sort((a,b)=>b.total-a.total);})();
+  // Entries filed under the furnishings category by hand or on a Bills-tab bill join the same line.
+  const pnlExpCats=_pnlExpAll.filter(c=>c.name!==FURNISHINGS_CATEGORY);
+  const furnishingsEntries=(_pnlExpAll.find(c=>c.name===FURNISHINGS_CATEGORY)||{txns:[],total:0});
+  const furnishingsTotal=furnishings.total+furnishingsEntries.total;
+  const furnishingsCount=(()=>{const n=furnishings.rows.length+furnishingsEntries.txns.length;return n+' bill'+(n!==1?'s':'')})();
+  const _furnLabel=(r)=>(r.isCredit?'Credit: ':'')+r.vendorName+(r.invoices?' #'+r.invoices.split(' ')[0]:'')+(r.jobName?' -- '+r.jobName:'');
+  const furnishingsNotes=[
+    furnishings.elsewhere>0.005?fmt(furnishings.elsewhere)+' of freight, installation and other charges on these bills is left out here because it is booked under its own category.':'',
+    furnishings.undated>0?furnishings.undated+' bill'+(furnishings.undated!==1?'s have':' has')+' no bill date, so the purchase order, payment or project date is used. Set it on Documents >> Vendor Bills.':'',
+    furnishings.waiting.count>0?furnishings.waiting.count+' received purchase order'+(furnishings.waiting.count!==1?'s have':' has')+' no vendor bill entered yet ('+fmt(furnishings.waiting.amount)+', all dates) and '+(furnishings.waiting.count!==1?'are':'is')+' not counted.':'',
+  ].filter(Boolean);
   const liveBankAccounts=(()=>{const r=(customSops||[]).find(s2=>s2.id==='BANK_BALANCES_GLOBAL');if(!r)return [];try{const d=JSON.parse(r.content||'{}');return Array.isArray(d.accounts)?d.accounts.filter(a=>(a.type||'')==='depository'&&!(a.id&&_bankAcctMetaGlobal[a.id]&&_bankAcctMetaGlobal[a.id].excluded)):[]}catch{return []}})();
   const arJobsList=filteredJobs.filter(j=>j.paymentStatus!=="paid"&&_jobInvoiced(j,getJobFinancials(j.id))).map(j=>({job:j,amount:getJobFinancials(j.id).totalRevenue,customer:customers.find(c=>c.id===j.customer)?.name||''})).sort((a,b)=>b.amount-a.amount);
   const invItemsList=filteredItems.filter(i=>(i.qtyOrdered||0)>(i.qtyReceived||0)).map(i=>({item:i,value:(i.unitCost||0)*((i.qtyOrdered||0)-(i.qtyReceived||0)),jobName:(jobs.find(j=>j.id===i.jobId)||{}).name||'',jobId:i.jobId})).filter(x=>x.value>0.005).sort((a,b)=>b.value-a.value);
@@ -585,13 +616,13 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     const next={..._bsBookRaw};delete next[key];_bsBookWrite(next);setBsEdit(null);
     notify('QuickBooks book balance removed: '+label);
   };
-  const _allPnlKeys=()=>{const o={rev_jobs:true,cogs_jobs:true};pnlRevCats.forEach(c=>o['revc_'+c.name]=true);pnlExpCats.forEach(c=>o['expc_'+c.name]=true);return o;};
+  const _allPnlKeys=()=>{const o={rev_sales:true,rev_undated:true,cogs_furn:true};pnlRevCats.forEach(c=>o['revc_'+c.name]=true);pnlExpCats.forEach(c=>o['expc_'+c.name]=true);return o;};
   const _allBsKeys=()=>{const o={bs_cash:true,bs_ar:true,bs_inv:true,bs_ap:true,bs_comm:true};[...bsModel.assetAccts,...bsModel.liabAccts,...bsModel.equityAccts].forEach(l=>{o['bsa_'+l.key]=true});return o;};
   const _periodLabel=new Date(dateFrom+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' \u2013 '+new Date(dateTo+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
 
 
   // Customer revenue
-  const custRev=customers.map(c=>{const rev=filteredJobs.filter(j=>j.customer===c.id).reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);const jc=filteredJobs.filter(j=>j.customer===c.id).length;return{name:c.name,revenue:rev,jobs:jc,pct:totalRev>0?(rev/totalRev*100):0}}).filter(c=>c.revenue>0).sort((a,b)=>b.revenue-a.revenue);
+  const custRev=customers.map(c=>{const rev=filteredJobs.filter(j=>j.customer===c.id).reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0);const jc=filteredJobs.filter(j=>j.customer===c.id).length;return{name:c.name,revenue:rev,jobs:jc,pct:jobViewRev>0?(rev/jobViewRev*100):0}}).filter(c=>c.revenue>0).sort((a,b)=>b.revenue-a.revenue);
 
 
   const generatePDF=(type)=>{
@@ -607,16 +638,18 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Profit & Loss Statement</div><div style="font-size:12px;color:#888;margin-bottom:20px">Generated: '+today+'</div>';
       html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><tbody>';
       html+='<tr style="border-bottom:2px solid #222"><td style="padding:10px 0;font-weight:700;font-size:14px">REVENUE</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px">$'+totalRev.toFixed(2)+'</td></tr>';
-      html+=_pdfCat('Job Revenue',filteredJobs.length+' jobs',jobRevTotal);
-      if(pnlOpen['rev_jobs'])filteredJobs.forEach(j=>{const f=getJobFinancials(j.id);html+=_pdfDet(j.name,'',f.totalRevenue)});
+      html+=_pdfCat(SALES_LABEL,_invoiceSub(sales.invoices.length),sales.total);
+      if(pnlOpen['rev_sales'])sales.invoices.forEach(i=>{html+=_pdfDet('#'+i.invoiceNum+' '+i.name,i.date,i.amount)});
+      if(sales.undated.length){html+=_pdfCat(UNDATED_SALES_LABEL,_invoiceSub(sales.undated.length),sales.undatedTotal);if(pnlOpen['rev_undated'])sales.undated.forEach(i=>{html+=_pdfDet(i.name,'job date '+i.date,i.amount)})}
       pnlRevCats.forEach(c=>{html+=_pdfCat(c.name,c.txns.length+' txns',c.total);if(pnlOpen['revc_'+c.name])c.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual entry',t.date||'',parseFloat(t.amount)||0)})});
       html+='<tr style="border-bottom:2px solid #222"><td style="padding:10px 0;font-weight:700;font-size:14px">COST OF GOODS SOLD</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px">$'+totalCost.toFixed(2)+'</td></tr>';
-      html+=_pdfCat('Job Costs by Vendor',vendorSpend.length+' vendors',jobCostTotal);
-      if(pnlOpen['cogs_jobs']){vendorSpend.forEach(v=>{html+=_pdfDet(v.name,'',v.spend)});if(Math.abs(_jobCostAdj)>0.005)html+=_pdfDet('Adjustments','vendor credits & standalone bills',_jobCostAdj);}
+      html+=_pdfCat(FURNISHINGS_CATEGORY,furnishingsCount,furnishingsTotal);
+      if(pnlOpen['cogs_furn']){furnishings.rows.forEach(r=>{html+=_pdfDet(_furnLabel(r),r.date,r.amount)});furnishingsEntries.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0)});}
       pnlExpCats.forEach(c=>{html+=_pdfCat(c.name,c.txns.length+' txns',c.total);if(pnlOpen['expc_'+c.name])c.txns.forEach(t=>{html+=_pdfDet(t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0)})});
       html+='<tr style="border-top:2px solid #222;background:#f9f9f9"><td style="padding:10px 0;font-weight:700;font-size:14px">GROSS PROFIT</td><td style="text-align:right;padding:10px 0;font-weight:700;font-size:14px;color:'+(grossProfit>=0?"#059669":"#dc2626")+'">$'+grossProfit.toFixed(2)+' ('+grossMargin.toFixed(1)+'%)</td></tr>';
       html+='<tr style="border-top:3px double #222;background:#f0fdf4"><td style="padding:12px 0;font-weight:700;font-size:16px">NET INCOME</td><td style="text-align:right;padding:12px 0;font-weight:700;font-size:16px;color:'+(netIncome>=0?"#059669":"#dc2626")+'">$'+netIncome.toFixed(2)+'</td></tr>';
       html+='</tbody></table>';
+      pnlNotes.forEach(n=>{html+='<div style="font-size:11px;color:#777;margin-top:8px">'+n+'</div>'});
     } else if(type==="ar"){
       html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Accounts Receivable Aging</div><div style="font-size:12px;color:#888;margin-bottom:20px">As of: '+today+'</div>';
       html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="border-bottom:2px solid #222"><th style="text-align:left;padding:8px 0">Customer / Job</th><th style="text-align:right;padding:8px">Current</th><th style="text-align:right;padding:8px">1-30</th><th style="text-align:right;padding:8px">31-60</th><th style="text-align:right;padding:8px">61-90</th><th style="text-align:right;padding:8px">90+</th><th style="text-align:right;padding:8px">Total</th></tr></thead><tbody>';
@@ -631,7 +664,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Job Margin Analysis</div><div style="font-size:12px;color:#888;margin-bottom:20px">Generated: '+today+'</div>';
       html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="border-bottom:2px solid #222"><th style="text-align:left;padding:8px 0">Job</th><th style="text-align:right;padding:8px">Revenue</th><th style="text-align:right;padding:8px">Cost</th><th style="text-align:right;padding:8px">Profit</th><th style="text-align:right;padding:8px">Margin</th></tr></thead><tbody>';
       filteredJobs.forEach(j=>{const f=getJobFinancials(j.id);const profit=f.totalRevenue-f.totalCost;html+='<tr style="border-bottom:1px solid #eee"><td style="padding:6px 0">'+j.name+'</td><td style="text-align:right;padding:6px">$'+f.totalRevenue.toFixed(2)+'</td><td style="text-align:right;padding:6px">$'+f.totalCost.toFixed(2)+'</td><td style="text-align:right;padding:6px;color:'+(profit>=0?"#059669":"#dc2626")+'">$'+profit.toFixed(2)+'</td><td style="text-align:right;padding:6px;font-weight:600;color:'+(f.margin>=30?"#059669":f.margin>=20?"#d97706":"#dc2626")+'">'+f.margin.toFixed(1)+'%</td></tr>'});
-      html+='<tr style="border-top:2px solid #222;font-weight:700"><td style="padding:8px 0">TOTAL</td><td style="text-align:right;padding:8px">$'+totalRev.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+totalCost.toFixed(2)+'</td><td style="text-align:right;padding:8px;color:'+(grossProfit>=0?"#059669":"#dc2626")+'">$'+grossProfit.toFixed(2)+'</td><td style="text-align:right;padding:8px">'+grossMargin.toFixed(1)+'%</td></tr></tbody></table>';
+      html+='<tr style="border-top:2px solid #222;font-weight:700"><td style="padding:8px 0">TOTAL</td><td style="text-align:right;padding:8px">$'+jobViewRev.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+jobViewCost.toFixed(2)+'</td><td style="text-align:right;padding:8px;color:'+(jobViewProfit>=0?"#059669":"#dc2626")+'">$'+jobViewProfit.toFixed(2)+'</td><td style="text-align:right;padding:8px">'+jobViewMargin.toFixed(1)+'%</td></tr></tbody></table>';
     } else if(type==="balance"){
       // Same model as the on-screen Balance Sheet (bsModel) and the same collapse state:
       // expanded lines print their detail, collapsed lines print as single rows. A line on a
@@ -724,7 +757,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
 
     {tab==="overview"&&<div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:12,marginBottom:14}} className="resp-grid-4">
-        {kpi("REVENUE",fmt(totalRev),filteredJobs.length+" jobs","#2dd4bf")}
+        {kpi("REVENUE",fmt(totalRev),_invoiceSub(sales.invoices.length+sales.undated.length),"#2dd4bf")}
         {kpi("GROSS PROFIT",fmt(grossProfit),grossMargin.toFixed(1)+"% margin","#34d399")}
         {kpi("COMMISSIONS",fmt(totalComm),reps.filter(r=>!r.id.includes("SEED_FLAG")).length+" reps","#fbbf24")}
         {kpi("NET INCOME",fmt(netIncome),totalRev>0?(netIncome/totalRev*100).toFixed(1)+"% net margin":"",netIncome>=0?"#34d399":"#f87171")}
@@ -739,8 +772,8 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
             <div style={{padding:12,background:"#000",borderRadius:10,textAlign:"center",overflow:"hidden"}}><div style={{fontSize:11,color:"#fbbf24"}}>Partial</div><div className="cash-val" style={{fontSize:18,fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(partialRev)}</div></div>
             <div style={{padding:12,background:"#000",borderRadius:10,textAlign:"center",overflow:"hidden"}}><div style={{fontSize:11,color:"#f87171"}}>Outstanding</div><div className="cash-val" style={{fontSize:18,fontWeight:800,color:"#f87171",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(unpaidRev)}</div></div>
           </div>
-          <Bar value={paidRev} max={totalRev||1} color="#34d399" height={10}/>
-          <div style={{display:"flex",justifyContent:"space-between",marginTop:6,fontSize:11,color:"#737373"}}><span>Collection Rate</span><span style={{color:"#34d399",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{totalRev>0?(paidRev/totalRev*100).toFixed(1):0}%</span></div>
+          <Bar value={paidRev} max={jobViewRev||1} color="#34d399" height={10}/>
+          <div style={{display:"flex",justifyContent:"space-between",marginTop:6,fontSize:11,color:"#737373"}}><span>Collection Rate</span><span style={{color:"#34d399",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{jobViewRev>0?(paidRev/jobViewRev*100).toFixed(1):0}%</span></div>
         </Card>
       </div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}} className="resp-grid-2">
@@ -785,17 +818,21 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       </div>
       <div style={{fontSize:10.5,color:"#7a7a7a",marginBottom:16,letterSpacing:0.2,fontFamily:"'Satoshi',sans-serif"}}>Open a category to see the jobs or transactions inside it. The PDF export prints exactly what is expanded on screen.</div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",padding:"6px 0 10px 0",borderBottom:"1px solid rgba(45,212,191,0.25)"}}><span style={{fontSize:11,fontWeight:700,color:"#2dd4bf",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>REVENUE</span><span style={{fontSize:16,fontWeight:700,color:"#f5f5f5",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}>{fmt(totalRev)}</span></div>
-      {_drillRow('rev_jobs','Job Revenue',filteredJobs.length+' job'+(filteredJobs.length!==1?'s':''),jobRevTotal,'#2dd4bf',pnlOpen,_togglePnl,
-        filteredJobs.map(j=>{const f=getJobFinancials(j.id);return _drillChild('rj_'+j.id,j.name,'',f.totalRevenue,'#2dd4bf',()=>{fCtx.setSelectedJob(j.id);fCtx.setPage('jobs')})}),totalRev
+      {_drillRow('rev_sales',SALES_LABEL,_invoiceSub(sales.invoices.length),sales.total,'#2dd4bf',pnlOpen,_togglePnl,
+        sales.invoices.map(i=>_drillChild('ri_'+i.key,'#'+i.invoiceNum+' '+i.name,i.date,i.amount,'#2dd4bf',i.job?()=>{fCtx.setSelectedJob(i.jobId);fCtx.setPage('jobs')}:undefined)),totalRev
+      )}
+      {sales.undated.length>0&&_drillRow('rev_undated',UNDATED_SALES_LABEL,_invoiceSub(sales.undated.length),sales.undatedTotal,'#fbbf24',pnlOpen,_togglePnl,
+        sales.undated.map(i=>_drillChild('ru_'+i.key,i.name,'job date '+i.date,i.amount,'#fbbf24',i.job?()=>{fCtx.setSelectedJob(i.jobId);fCtx.setPage('jobs')}:undefined)),totalRev
       )}
       {pnlRevCats.map(c=>_drillRow('revc_'+c.name,c.name,c.txns.length+' transaction'+(c.txns.length!==1?'s':''),c.total,'#2dd4bf',pnlOpen,_togglePnl,
         c.txns.map(t=>_drillChild('rt_'+t.id,(t.description||'Manual entry'),t.date||'',parseFloat(t.amount)||0,'#2dd4bf',()=>_txnJump(t))),totalRev
       ))}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",padding:"22px 0 10px 0",borderBottom:"1px solid rgba(248,113,113,0.25)"}}><span style={{fontSize:11,fontWeight:700,color:"#f87171",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>COST OF GOODS SOLD</span><span style={{fontSize:16,fontWeight:700,color:"#f5f5f5",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}><AnimatedNumber value={totalCost} prefix="$"/></span></div>
-      {_drillRow('cogs_jobs','Job Costs by Vendor',vendorSpend.length+' vendor'+(vendorSpend.length!==1?'s':''),jobCostTotal,'#f87171',pnlOpen,_togglePnl,
+      {_drillRow('cogs_furn',FURNISHINGS_CATEGORY,furnishingsCount,furnishingsTotal,'#f87171',pnlOpen,_togglePnl,
         <>
-          {vendorSpend.map(v=>_drillChild('cv_'+v.name,v.name,'',v.spend,'#f87171',()=>{fCtx.setGlobalSearch(v.name);fCtx.setPage('jobs')}))}
-          {Math.abs(_jobCostAdj)>0.005&&_drillChild('cv_adj','Adjustments','vendor credits & standalone bills',_jobCostAdj,'#f87171',()=>setTab('ap'))}
+          {furnishingsNotes.map((n,i)=><div key={'fn_'+i} className="furn-note" style={{padding:"6px 14px 6px 18px",fontSize:11,color:"#7a7a7a",fontFamily:"'Satoshi',sans-serif"}}>{n}</div>)}
+          {furnishings.rows.map(r=>_drillChild('fb_'+r.id,_furnLabel(r),r.date+(r.dated?'':' (no bill date)'),r.amount,'#f87171',()=>{fCtx.setSelectedJob(r.jobId);fCtx.setPage('jobs')}))}
+          {furnishingsEntries.txns.map(t=>_drillChild('ft_'+t.id,t.description||'Manual expense',t.date||'',parseFloat(t.amount)||0,'#f87171',()=>_txnJump(t)))}
         </>,totalCost
       )}
       {pnlExpCats.map(c=>_drillRow('expc_'+c.name,c.name,c.txns.length+' transaction'+(c.txns.length!==1?'s':''),c.total,'#f87171',pnlOpen,_togglePnl,
@@ -803,6 +840,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       ))}
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"13px 16px",marginTop:18,borderRadius:12,background:"rgba(255,255,255,0.025)",backdropFilter:"blur(12px) saturate(160%)",WebkitBackdropFilter:"blur(12px) saturate(160%)",border:"1px solid rgba(255,255,255,0.06)"}}><span style={{fontSize:11,fontWeight:700,color:"#e5e5e5",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>GROSS PROFIT</span><span style={{fontSize:15,fontWeight:700,color:grossProfit>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}><AnimatedNumber value={grossProfit} prefix="$"/><span style={{fontSize:11,color:"#8a8a8a",marginLeft:8,fontWeight:600}}>{grossMargin.toFixed(1)}%</span></span></div>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"16px 18px",marginTop:22,borderRadius:14,background:"rgba(255,255,255,0.03)",backdropFilter:"blur(14px) saturate(170%)",WebkitBackdropFilter:"blur(14px) saturate(170%)",border:"1px solid rgba(255,255,255,0.08)",borderTop:"1px solid rgba(255,255,255,0.14)"}}><span style={{fontSize:12,fontWeight:800,color:"#ffffff",letterSpacing:3.5,fontFamily:"'Satoshi',sans-serif"}}>NET INCOME</span><span style={{fontSize:19,fontWeight:800,color:netIncome>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.4}}><AnimatedNumber value={netIncome} prefix="$"/></span></div>
+      {pnlNotes.length>0&&<div style={{marginTop:14,display:"flex",flexDirection:"column",gap:5}}>{pnlNotes.map((n,i)=><div key={i} style={{fontSize:11,color:"#9a9a9a",lineHeight:1.5,fontFamily:"'Satoshi',sans-serif"}}>{n}</div>)}</div>}
     </Card></div>}
 
 
@@ -1038,6 +1076,13 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
         notify('Attachment removed');
       };
       const deleteTxn=(id)=>{const _t=allTxns.find(x=>x.id===id);if(_t&&_isLockedDate(_t.date)){notify(_lockMsg(_t.date),'error');return}deleteSop(id);_noteDeleted(_t);notify('Transaction deleted')};
+      const moveMatchedChecks=async()=>{
+        const list=fCtx.vendorChecks.matches;const n=list.length+' check'+(list.length!==1?'s':'');
+        if(!await fCtx.confirm('Move '+n+' to Accounts Payable? They stay in Banking with their amounts; only the category changes.'))return;
+        const r=await fCtx.moveChecksToPayable(list);
+        if(!r.ok){notify('Could not move the checks -- nothing changed','error');return}
+        notify(r.moved+' check'+(r.moved!==1?'s':'')+' moved to Accounts Payable'+(r.locked?' -- '+r.locked+' in closed periods left as they are':''));
+      };
       const editTxn=(t)=>{setManualForm({date:t.date||'',description:t.description||'',category:t.category||'',amount:t.amount||'',type:t.type||'expense',account:t.account||'Operating'});setManualEditing(t.id)};
       const updateCategory=(txnId,cat)=>{const t=allTxns.find(x=>x.id===txnId);if(!t)return;if(t.billId&&cat!==BILL_PAYMENT_CATEGORY){notify('This bank transaction is matched to a vendor bill payment -- remove the payment on the Bills tab to release it','error');return}if(_isLockedDate(t.date)){notify(_lockMsg(t.date),'error');return}const newType=bankCategoryType(cat,'expense');addSop({id:txnId,title:t.description||'Transaction',cat:'ManualTxn',icon:'dollar',content:JSON.stringify({...t,category:cat,type:newType}),custom:true});notify('Categorized: '+cat)};
       const totalBankIn=filteredBankTxns.filter(t=>t.type==='revenue').reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
@@ -1630,6 +1675,11 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
               return <span style={{fontSize:10,color:"#525252",marginLeft:"auto",fontFamily:"'JetBrains Mono',monospace"}}>{startDate} to {e} -- auto-refresh every 1 hr</span>;
             })()}
           </div>}
+          {/* Checks that already pay a vendor bill (see furnishingsCost.js). New matches move by themselves. */}
+          {fCtx.vendorChecks&&fCtx.vendorChecks.matches.length>0&&<div className="ap-checks" style={{display:"flex",gap:10,alignItems:"center",flexWrap:"wrap",marginBottom:12,padding:"10px 12px",background:"#111",borderRadius:8,border:"1px solid #2dd4bf25"}}>
+            <span style={{flex:1,minWidth:220,fontSize:12,color:"#c4c4c4",lineHeight:1.5}}>{fCtx.vendorChecks.matches.length} check{fCtx.vendorChecks.matches.length!==1?'s match':' matches'} a vendor bill by check number and amount.{fCtx.vendorChecks.differs>0?' '+fCtx.vendorChecks.differs+' more '+(fCtx.vendorChecks.differs!==1?'share':'shares')+' a check number with a bill but the amounts differ, so '+(fCtx.vendorChecks.differs!==1?'they stay':'it stays')+' as '+(fCtx.vendorChecks.differs!==1?'they are.':'it is.'):''}</span>
+            <Btn style={{fontSize:11}} onClick={moveMatchedChecks}>Move to Accounts Payable</Btn>
+          </div>}
           {/* Bank statement upload bar. PDF statements are parsed by Claude Vision;
               CSV exports parse locally. Extracted transactions save straight into the
               database (ManualTxn rows) with dedup, so re-uploads never duplicate. */}
@@ -2152,7 +2202,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
                     <div><label style={_lbl}>Check # / reference</label><input value={billPay.ref} onChange={e=>setBillPay(p=>({...p,ref:e.target.value}))} placeholder="optional" style={{..._inp,..._mono}}/></div>
                   </div>
                   <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap",marginBottom:6}}>
-                    <div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:0.6,textTransform:"uppercase"}}>Match to the bank feed <span style={{color:"#525252",fontWeight:400,textTransform:"none",letterSpacing:0}}>-- the matched transaction moves to Bill Payment so it is not counted as an expense again</span></div>
+                    <div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:0.6,textTransform:"uppercase"}}>Match to the bank feed <span style={{color:"#525252",fontWeight:400,textTransform:"none",letterSpacing:0}}>-- the matched transaction moves to Accounts Payable so it is not counted as an expense again</span></div>
                     <input value={billPay.search} onChange={e=>setBillPay(p=>({...p,search:e.target.value}))} placeholder="search description or amount" style={{..._inp,width:220,padding:"6px 10px",fontSize:11}}/>
                   </div>
                   {payMatches.length===0?<div style={{fontSize:12,color:"#525252",padding:"8px 0"}}>No unassigned bank payments to match. You can still record the payment without a match.</div>:
@@ -2226,14 +2276,14 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16,flexWrap:"wrap",gap:8}}><div style={{fontSize:18,fontWeight:800,color:"#f0f0f0",fontFamily:"'JetBrains Mono',monospace"}}>Job Margin Analysis</div><Btn onClick={()=>generatePDF("margin")}><I n="download" s={14}/> Export PDF</Btn></div>
       <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:450}}><thead><tr style={{borderBottom:"2px solid #222"}}>{["Job","Phase","Revenue","Cost","Profit","Margin"].map(h=><th key={h} style={{padding:"8px 6px",textAlign:h==="Job"||h==="Phase"?"left":"right",color:"#737373",fontSize:11,fontWeight:600}}>{h}</th>)}</tr></thead><tbody>
         {filteredJobs.map(j=>{const f=getJobFinancials(j.id);const profit=f.totalRevenue-f.totalCost;return <tr key={j.id} onClick={()=>{fCtx.setSelectedJob(j.id);fCtx.setPage('jobs')}} style={{borderBottom:"1px solid #111",cursor:"pointer",transition:"background 0.15s"}} onMouseEnter={e=>e.currentTarget.style.background="rgba(45,212,191,0.04)"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}><td style={{padding:"8px 6px",color:"#e5e5e5",fontWeight:500}}>{j.name}</td><td style={{padding:"8px 6px"}}><Badge label={j.phase} color={statusColor(j.phase)}/></td><td style={{padding:"8px 6px",textAlign:"right",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(f.totalRevenue)}</td><td style={{padding:"8px 6px",textAlign:"right",fontFamily:"'JetBrains Mono',monospace",color:"#a3a3a3"}}>{fmt(f.totalCost)}</td><td style={{padding:"8px 6px",textAlign:"right",fontFamily:"'JetBrains Mono',monospace",color:profit>=0?"#34d399":"#f87171"}}>{fmt(profit)}</td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:f.margin>=30?"#34d399":f.margin>=20?"#fbbf24":"#f87171"}}>{f.margin.toFixed(1)}%</td></tr>})}
-        <tr style={{borderTop:"2px solid #222"}}><td style={{padding:"8px 6px",fontWeight:700}} colSpan={2}>TOTAL</td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalRev)}</td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}><AnimatedNumber value={totalCost} prefix="$"/></td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:grossProfit>=0?"#34d399":"#f87171"}}><AnimatedNumber value={grossProfit} prefix="$"/></td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{grossMargin.toFixed(1)}%</td></tr>
+        <tr style={{borderTop:"2px solid #222"}}><td style={{padding:"8px 6px",fontWeight:700}} colSpan={2}>TOTAL</td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(jobViewRev)}</td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}><AnimatedNumber value={jobViewCost} prefix="$"/></td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:jobViewProfit>=0?"#34d399":"#f87171"}}><AnimatedNumber value={jobViewProfit} prefix="$"/></td><td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{jobViewMargin.toFixed(1)}%</td></tr>
       </tbody></table></div>
     </Card>}
 
 
     {tab==="reports"&&<div>
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(250px,1fr))",gap:12}} className="resp-grid-2">
-        {[{title:"Profit & Loss Statement",desc:"Complete income statement with revenue by job, COGS by vendor, expenses by category, and net income",icon:"dollar",fn:()=>generatePDF("pnl")},
+        {[{title:"Profit & Loss Statement",desc:"Complete income statement with sales by invoice, furnishings cost from vendor bills, expenses by category, and net income",icon:"dollar",fn:()=>generatePDF("pnl")},
           {title:"Balance Sheet",desc:"Assets, liabilities, and equity snapshot with cash, receivables, inventory, payables, and retained earnings",icon:"briefcase",fn:()=>generatePDF("balance")},
           {title:"AR Aging Report",desc:"Accounts receivable broken down by aging bucket (current, 30, 60, 90, 90+) with customer detail",icon:"file",fn:()=>generatePDF("ar")},
           {title:"AP Aging Report",desc:"Accounts payable broken down by aging bucket (current, 30, 60, 90, 90+) with vendor detail and item counts",icon:"truck",fn:()=>generatePDF("ap")},

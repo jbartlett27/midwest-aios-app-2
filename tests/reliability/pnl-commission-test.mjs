@@ -58,12 +58,14 @@ const text = () => document.body.textContent;
 
 // One $5,000 sale costing $2,000; a commission check of $400 and a $600 payroll entry, both booked by hand.
 // Rep rate 5% of the $3,000 profit = $150 calculated commission. Net income must be 5000-2000-400-600 = 2000.
+// The $2,000 cost is a vendor bill entered on Documents >> Vendor Bills (Dec 2026: the P&L reads bills, not job costs).
 const year = new Date().getFullYear(), day = year + '-01-01';
 const job = {id: 'JOB-1', name: 'Test school', customer: 'C1', salesRep: 'S1', createdDate: day, terms: 'Net 30', phase: 'Paid', paymentStatus: 'paid', docStatuses: {}};
 const txn = (id, category, amount) => ({id, cat: 'ManualTxn', title: id, content: JSON.stringify({date: day, description: 'Entry ' + id, category, amount: String(amount), type: 'expense'})});
-const sops = [txn('TXN-1', 'CGS Commissions', 400), txn('TXN-2', '65002 Compensation Expense - Employees', 600)];
+const items = [{id: 'L1', jobId: 'JOB-1', vendor: 'V1', description: 'Chairs', unitCost: 200, qtyOrdered: 10, qtyReceived: 10}];
+const sops = [{id: 'DOC_STATUSES_GLOBAL', cat: 'DocStatuses', content: JSON.stringify({'BILL-JOB1-V1': {status: 'paid', vendorInvNum: 'A1001'}, 'BILL-JOB1-V1__date': day})}, txn('TXN-1', 'CGS Commissions', 400), txn('TXN-2', '65002 Compensation Expense - Employees', 600)];
 const props = {
-  jobs: [job], lineItems: [], vendors: [], customers: [{id: 'C1', name: 'School'}], reps: [{id: 'S1', name: 'Rep One', territory: 'IL', commissionRate: 0.05}],
+  jobs: [job], lineItems: items, vendors: [{id: 'V1', name: 'Chair Co'}], customers: [{id: 'C1', name: 'School'}], reps: [{id: 'S1', name: 'Rep One', territory: 'IL', commissionRate: 0.05}],
   getJobItems: () => [], getJobFinancials: () => ({totalRevenue: 5000, totalCost: 2000, margin: 60, totalOrdered: 0, totalReceived: 0}), _commissionFor: (id, rate) => 3000 * rate,
   _bankTxnHash: () => '', notify() {}, triggerPrint() {}, dateFilter: 'all', jobNum: () => 1, jobReportDate: (j) => j.createdDate, customSops: sops, addSop() {}, deleteSop() {},
   setPage() {}, setSelectedJob() {}, setGlobalSearch() {}, currentUser: {name: 'Tester', role: 'admin'}, userRole: 'admin', confirm: async () => true, setJobs() {}, updateRep() {}, addRep() {}, deleteRep() {}, db: globalThis.__db,
