@@ -9,6 +9,8 @@ import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewA
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
+import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
+import { PasskeyButton, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
 window._supabase=db;
 // Canonical-domain guard. This repo auto-deploys to more than one Vercel project,
 // but ONLY the project behind midwestaios.com carries the server API keys
@@ -288,7 +290,7 @@ function CsvUploadPage({db,jobs,setJobs,lineItems,setLineItems,vendors,setVendor
         });
         textContent+="\n";
       }
-      const r=await fetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
+      const r=await authFetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
         image_data:btoa(unescape(encodeURIComponent(textContent))),media_type:"text/plain",scan_type:"quote_document",
         extra_context:"This is a furniture dealer quote spreadsheet for Midwest Educational Furnishings. Extract EVERY furniture line item with precision. For EACH item include: tag (room number like 100A, 100C), manufacturer abbreviation (DK, POPP, WB, Fomcore, NSL, etc), model number, full description (first line only -- do NOT include Item Specifics or Room Number details), color/finish, quantity (integer), list price per unit, net/dealer cost per unit, shipping per unit (NOT the extended total), install per unit (NOT the extended total), and customer sell price per unit (the Your Price column, NOT Your Price Extended). CRITICAL: When two columns share the same name like Shipping/Shipping or Install/Install, the FIRST is per-unit and the SECOND is extended total -- use the FIRST. Skip freight line items, surcharges, tariffs, totals, subtotals, headers, room-name-only rows, addresses, and disclaimers. Return the total item count and verify the Your Price Extended grand total."
       })});
@@ -386,7 +388,7 @@ function CsvUploadPage({db,jobs,setJobs,lineItems,setLineItems,vendors,setVendor
       ).join('\n');
       const system = 'You are an AI assistant reviewing parsed Excel quote data for Midwest Educational Furnishings. The parser extracted ' + items.length + ' items. Help verify, fix, or modify data. If the user asks to change an item, respond with JSON: {"actions":[{"index":0,"field":"unitPrice","value":100}]}. Never use emoji.';
       const msgs = [...diAiChat.slice(-6).map(m => ({role:m.role, content:m.content})), {role:'user', content:query + '\n\nPARSED ITEMS (' + items.length + ' total):\n' + itemSummary + (items.length > 100 ? '\n... and ' + (items.length - 100) + ' more' : '')}];
-      const resp = await fetch('/api/brain', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({system, messages:msgs, tools:[]})});
+      const resp = await authFetch('/api/brain', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({system, messages:msgs, tools:[]})});
       const data = await resp.json();
       const text = (data.content||[]).filter(b => b.type === 'text').map(b => b.text).join('\n');
       try {
@@ -488,7 +490,7 @@ function CsvUploadPage({db,jobs,setJobs,lineItems,setLineItems,vendors,setVendor
       const base64=await new Promise((res,rej)=>{reader.onload=()=>res(reader.result);reader.onerror=rej;reader.readAsDataURL(f)});
       const parts=base64.split(",");const mediaType=parts[0].match(/:(.*?);/)?.[1]||"image/png";const data64=parts[1];
       // For PDFs, use application/pdf; for images use detected type
-      const r=await fetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image_data:data64,media_type:mediaType,scan_type:scanType||aiScanType})});
+      const r=await authFetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image_data:data64,media_type:mediaType,scan_type:scanType||aiScanType})});
       const resp=await r.json();
       if(!r.ok||resp.error){notify("Scan error: "+(resp.error?.message||JSON.stringify(resp.error)),"error");setAiScanning(false);return}
       const text=(resp.content||[])[0]?.text||"";
@@ -1653,7 +1655,7 @@ function MidwestAIOSInner() {
 
 
   // Auth state
-  const [signedInUser, setCurrentUser] = useState(()=>{try{const u=JSON.parse(sessionStorage.getItem("mw_user"));if(u&&typeof u==="object"&&"password" in u){delete u.password;sessionStorage.setItem("mw_user",JSON.stringify(u))}return u}catch{return null}});// Nov 26 2026: a tab signed in before passwords moved to the server still held one here; it is dropped
+  const [signedInUser, setCurrentUser] = useState(savedUser);
   // View as another user (Dec 3 2026): the master login sees the app as the person it picks (src/viewAs.jsx).
   const [viewAsUser, setViewAsUser] = useState(readViewAs);
   const currentUser = effectiveUser(signedInUser, viewAsUser);
@@ -1664,36 +1666,29 @@ function MidwestAIOSInner() {
   const clerkEnabled = !!import.meta.env.VITE_CLERK_PUBLISHABLE_KEY;
   let clerkUser={user:null,isLoaded:true,isSignedIn:false},clerkAuth={isSignedIn:false},clerkSignOut=()=>{};
   try{clerkUser=useUser();clerkAuth=useAuth();const ck=useClerk();clerkSignOut=ck.signOut}catch{}
-  // Auto-set currentUser from Clerk when signed in
+  // A Google or Apple sign-in opens the Midwest login it is linked to. The sign-in service checks it and holds the links;
+  // signing in never adds a person (Dec 23 2026: before, any new Google account became an office user by itself).
   useEffect(()=>{
-    if(clerkEnabled&&clerkUser.isLoaded&&clerkUser.isSignedIn&&clerkUser.user&&!currentUser){
-      const cu=clerkUser.user;
-      const email=(cu.primaryEmailAddress?.emailAddress||"").toLowerCase();
-      const clerkId=cu.id;
-      // Check for role override in CLERK_USER_ROLES settings
-      const rolesRecord=(customSops||[]).find(s=>s.id==="CLERK_USER_ROLES"&&s.cat==="Settings");
-      let storedRoles={};try{storedRoles=rolesRecord?JSON.parse(rolesRecord.content||"{}"):{};}catch{}
-      const existingRole=storedRoles["clerk-"+clerkId];
-      // New users default to "office" role (not admin) -- Maureen can upgrade in Users & Permissions
-      const role=existingRole?.role||"office";
-      const pages=existingRole?.pages||undefined;
-      const mapped={id:"clerk-"+clerkId,name:cu.fullName||cu.firstName||email,username:email,role,email,clerkId:"clerk-"+clerkId,avatar:cu.imageUrl,pages,source:"clerk"};
-      setCurrentUser(mapped);sessionStorage.setItem("mw_user",JSON.stringify(mapped));
-      // Auto-register this Clerk user if not already in the roles store
-      if(!existingRole){
-        const updated={...storedRoles,["clerk-"+clerkId]:{role:"office",name:cu.fullName||cu.firstName||email,email,avatar:cu.imageUrl,pages:["dashboard","jobs","deliveries","documents","salesportal","playbook","tasks","notes","brain"],createdAt:new Date().toISOString()}};
-        addSop({id:"CLERK_USER_ROLES",title:"Clerk User Roles",cat:"Settings",icon:"shield",content:JSON.stringify(updated),custom:true});
-      }
+    if(clerkEnabled&&clerkUser.isLoaded&&clerkUser.isSignedIn&&!signedInUser){
+      (async()=>{
+        let a={ok:false};try{a=await authCall("clerk",{token:await clerkAuth.getToken()})}catch{}
+        if(a.ok&&a.user&&a.token){const u={...a.user,clerkId:"clerk-"+clerkUser.user.id,avatar:clerkUser.user.imageUrl};enter(openSession({...a,user:u}));return}
+        setLoginError(a.error||"That Google or Apple sign-in could not finish. Try again.");setShowLegacyLogin(true);
+        clerkSignOut().catch(()=>{});
+      })();
     }
-    if(clerkEnabled&&clerkUser.isLoaded&&!clerkUser.isSignedIn&&currentUser?.clerkId){
-      setCurrentUser(null);sessionStorage.removeItem("mw_user");
-    }
+    if(clerkEnabled&&clerkUser.isLoaded&&!clerkUser.isSignedIn&&signedInUser?.clerkId)logout();
   },[clerkUser.isLoaded,clerkUser.isSignedIn]);
   const userRole = currentUser?.role || null; // admin, office, sales
   const userRepId = currentUser?.rep_id || null;
-  const logout = () => { networkSignOut(); setCurrentUser(null); sessionStorage.removeItem("mw_user"); setViewAsUser(null); saveViewAs(null); if(clerkEnabled&&clerkAuth.isSignedIn)clerkSignOut().catch(()=>{}); };
+  // Every way in ends here: the person is on this tab, and the DYFRENT Network opens with the same login.
+  const enter = (user) => { setLoginError(""); networkSignIn(); setCurrentUser(user); };
+  const logout = () => { networkSignOut(); setCurrentUser(null); closeSession(); setViewAsUser(null); saveViewAs(null); if(clerkEnabled&&clerkAuth.isSignedIn)clerkSignOut().catch(()=>{}); };
 
 
+  // The session ended somewhere else (30 days passed, the password was changed, the person was removed): say so, once.
+  useEffect(()=>{const out=()=>{logout();setLoginError("Your sign-in has ended. Sign in again.")};window.addEventListener(SIGNED_OUT,out);return()=>window.removeEventListener(SIGNED_OUT,out)},[]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const [passkeys, setPasskeys] = usePasskeys(signedInUser);
   const [page, setPage] = useState("dashboard");
   const [networkPilot, setNetworkPilot] = useNetworkPilot(signedInUser);   // DYFRENT Network tabs (issue 3): pilot logins only
   useEffect(()=>{if(page==="jobs"&&window._brainNavJob){setSelectedJob(window._brainNavJob);window._brainNavJob=null}},[page]);
@@ -1772,55 +1767,33 @@ function MidwestAIOSInner() {
   const notify = (msg, type="success") => { setNotification({msg,type}); setTimeout(()=>setNotification(null),3500); };
 
 
-  // --- LOAD FROM SUPABASE ON MOUNT ---------------------------
+  // --- LOAD FROM SUPABASE AFTER SIGN-IN -----------------------
+  // The database answers signed-in Midwest people only, so nothing is read before that. A read that fails is tried once
+  // more and then says so: the app never opens on part of the records, and never on its built-in sample ones.
+  const [loadTry, setLoadTry] = useState(0);
   useEffect(() => {
-    const loadFromDb = async () => {
-      try {
-        const data = await db.loadAll();
-        const hasData = (data.jobs && data.jobs.length > 0) || (data.vendors && data.vendors.length > 0) || (data.reps && data.reps.length > 0) || (data.customers && data.customers.length > 0);
-        
-        if (hasData) {
-          // Database has data -- load it. Never overwrite.
-          if (data.vendors && data.vendors.length > 0) setVendors(data.vendors.filter(v=>v.name && !v.id.includes("SEED_FLAG")));
-          if (data.customers && data.customers.length > 0) setCustomers(data.customers);
-          if (data.reps && data.reps.length > 0) setReps(data.reps.filter(r=>r.name && !r.id.includes("SEED_FLAG")));
-          if (data.jobs && data.jobs.length > 0) setJobs(data.jobs);
-          if (data.lineItems && data.lineItems.length > 0) setLineItems(data.lineItems);
-          if (data.sops && data.sops.length > 0) {
-            // Deduplicate SOPs -- keep latest version of each ID
-            const deduped = [];const seen = new Set();
-            for (let i = data.sops.length - 1; i >= 0; i--) {
-              if (!seen.has(data.sops[i].id)) { seen.add(data.sops[i].id); deduped.unshift(data.sops[i]); }
-              // In-memory dedupe ONLY. The old branch here deleted the "duplicate" id from
-              // the DB -- but a row can appear twice in a paged fetch when another session
-              // inserts during the load (offsets shift), and deleting it destroyed a real,
-              // unique row. ids are the primary key; true DB duplicates cannot exist.
-            }
-            setCustomSops(deduped);
-          }
-        } else {
-          // Database is completely empty (first-time setup only) -- seed with sample data
-          await db.seedSafe(INIT_JOBS, INIT_LINE_ITEMS, INIT_VENDORS, INIT_CUSTOMERS, INIT_REPS);
-          const fresh = await db.loadAll();
-          if (fresh.vendors) setVendors(fresh.vendors);
-          if (fresh.customers) setCustomers(fresh.customers);
-          if (fresh.reps) setReps(fresh.reps);
-          if (fresh.jobs) setJobs(fresh.jobs);
-          if (fresh.lineItems) setLineItems(fresh.lineItems);
-          if (fresh.sops) setCustomSops(fresh.sops);
-        }
-
-
-        setDbStatus("connected");
-        setAppReady(true);
-      } catch (e) {
-        console.error("Supabase load error:", e);
-        setDbStatus("error");
-        setAppReady(true);
-      }
-    };
-    loadFromDb();
-  }, []);
+    if (!signedInUser) { setAppReady(false); setDbStatus("connecting"); return undefined; }
+    let live = true; setAppReady(false); setDbStatus("connecting");
+    const whole = (d) => !!d && ['jobs', 'lineItems', 'vendors', 'customers', 'reps', 'sops'].every(k => Array.isArray(d[k]));
+    (async () => {
+      let data = null;
+      for (let i = 0; i < 2 && live && !whole(data); i++) { if (i) await new Promise(r => setTimeout(r, 1500)); try { data = await db.loadAll(); } catch (e) { console.error("Supabase load error:", e); } }
+      if (!live) return;
+      if (!whole(data)) { setDbStatus("error"); return; }
+      setVendors(data.vendors.filter(v => v.name && !v.id.includes("SEED_FLAG")));
+      setCustomers(data.customers);
+      setReps(data.reps.filter(r => r.name && !r.id.includes("SEED_FLAG")));
+      setJobs(data.jobs);
+      setLineItems(data.lineItems);
+      // In-memory dedupe ONLY: a row can appear twice in a paged fetch when another session inserts during the load.
+      const deduped = []; const seen = new Set();
+      for (let i = data.sops.length - 1; i >= 0; i--) if (!seen.has(data.sops[i].id)) { seen.add(data.sops[i].id); deduped.unshift(data.sops[i]); }
+      setCustomSops(deduped);
+      setDbStatus("connected");
+      setAppReady(true);
+    })();
+    return () => { live = false; };
+  }, [signedInUser?.id, loadTry]);   // eslint-disable-line react-hooks/exhaustive-deps
 
 
   // Force re-fetch ALL data from Supabase (ensures consistency between users)
@@ -2011,7 +1984,7 @@ function MidwestAIOSInner() {
           return;
         }
         if (cancelled) return;
-        const r = await fetch("/api/plaid-transactions", {
+        const r = await authFetch("/api/plaid-transactions", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ access_token: tok, start_date: startDate, end_date: endDate })
@@ -2576,7 +2549,7 @@ function MidwestAIOSInner() {
         <div style={{fontSize:12,color:"#a3a3a3",marginBottom:20}}>AI Operating System</div>
         <div style={{width:120,height:3,background:"#222222",borderRadius:2,margin:"0 auto",overflow:"hidden"}}><div style={{width:"40%",height:"100%",background:"#2dd4bf",borderRadius:2,animation:"loadSlide 1.2s ease-in-out infinite"}}/></div>
         <style>{"@keyframes loadSlide{0%{transform:translateX(-100%)}50%{transform:translateX(150%)}100%{transform:translateX(-100%)}}"}</style>
-        <div style={{fontSize:12,color:"#8a8a8a",marginTop:16}}>Connecting to database...</div>
+        {dbStatus==="error"?<div role="alert" style={{fontSize:14,color:"#f0f0f0",marginTop:20,maxWidth:340,lineHeight:1.6}}>Your records could not be loaded just now. Nothing was changed.<div style={{display:"flex",gap:10,justifyContent:"center",marginTop:16}}><button onClick={()=>setLoadTry(n=>n+1)} style={{padding:"12px 20px",borderRadius:12,border:"none",background:"#2dd4bf",color:"#000",fontWeight:700,fontSize:14,cursor:"pointer",fontFamily:"inherit"}}>Try again</button><button onClick={logout} style={{padding:"12px 20px",borderRadius:12,border:"1px solid rgba(255,255,255,0.14)",background:"transparent",color:"#c4c4c4",fontSize:14,cursor:"pointer",fontFamily:"inherit"}}>Sign out</button></div></div>:<div style={{fontSize:12,color:"#8a8a8a",marginTop:16}}>Loading your records...</div>}
       </div>
     </div>
   );
@@ -2604,7 +2577,8 @@ function MidwestAIOSInner() {
       :
         <><div style={{background:"rgba(17,17,17,0.45)",backdropFilter:"blur(8px) saturate(220%) brightness(1.15)",WebkitBackdropFilter:"blur(8px) saturate(220%) brightness(1.15)",borderRadius:22,border:"1px solid rgba(255,255,255,0.12)",padding:32,boxShadow:"0 24px 64px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.08)"}}>
           <div style={{fontSize:18,fontWeight:700,color:"#f0f0f0",marginBottom:6}}>Sign In</div>
-          <div style={{fontSize:13,color:"#a3a3a3",marginBottom:20}}>Enter your credentials to access the system</div>
+          <div style={{fontSize:13,color:"#a3a3a3",marginBottom:20}}>Welcome back</div>
+          <PasskeyButton onUser={enter} onError={setLoginError}/>
           {clerkEnabled&&<div><div style={{display:"flex",gap:10,marginBottom:16}}>
             <button onClick={()=>setShowLegacyLogin(false)} style={{flex:1,padding:"12px",borderRadius:12,border:"1px solid rgba(255,255,255,0.08)",background:"rgba(0,0,0,0.4)",color:"#f0f0f0",fontSize:14,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",gap:8,transition:"all 0.2s"}} onMouseEnter={e=>{e.currentTarget.style.borderColor="rgba(45,212,191,0.3)"}} onMouseLeave={e=>{e.currentTarget.style.borderColor="rgba(255,255,255,0.08)"}}>Apple</button>
             <button onClick={()=>setShowLegacyLogin(false)} style={{flex:1,padding:"12px",borderRadius:12,border:"1px solid rgba(255,255,255,0.08)",background:"rgba(0,0,0,0.4)",color:"#f0f0f0",fontSize:14,cursor:"pointer",fontFamily:"inherit",display:"flex",alignItems:"center",justifyContent:"center",gap:8,transition:"all 0.2s"}} onMouseEnter={e=>{e.currentTarget.style.borderColor="rgba(45,212,191,0.3)"}} onMouseLeave={e=>{e.currentTarget.style.borderColor="rgba(255,255,255,0.08)"}}>Google</button>
@@ -2613,7 +2587,7 @@ function MidwestAIOSInner() {
           <div style={{marginBottom:16}}><label style={{fontSize:13,color:"#c4c4c4",display:"block",marginBottom:6}}>Username</label><input id="lu" placeholder="Enter username" autoFocus autoComplete="username" style={{width:"100%",padding:"14px 16px",background:"rgba(0,0,0,0.5)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:12,color:"#f0f0f0",fontSize:16,fontFamily:"'Satoshi',sans-serif",outline:"none",boxSizing:"border-box",transition:"border 0.2s"}} onFocus={e=>e.target.style.borderColor="rgba(45,212,191,0.4)"} onBlur={e=>e.target.style.borderColor="rgba(255,255,255,0.08)"}/></div>
           <div style={{marginBottom:24}}><label style={{fontSize:13,color:"#c4c4c4",display:"block",marginBottom:6}}>Password</label><input id="lp" type="password" placeholder="Enter password" autoComplete="current-password" style={{width:"100%",padding:"14px 16px",background:"rgba(0,0,0,0.5)",border:"1px solid rgba(255,255,255,0.08)",borderRadius:12,color:"#f0f0f0",fontSize:16,fontFamily:"'Satoshi',sans-serif",outline:"none",boxSizing:"border-box",transition:"border 0.2s"}} onFocus={e=>e.target.style.borderColor="rgba(45,212,191,0.4)"} onBlur={e=>e.target.style.borderColor="rgba(255,255,255,0.08)"} onKeyDown={e=>{if(e.key==="Enter")document.getElementById("loginBtn").click()}}/></div>
           {loginError&&<div style={{fontSize:13,color:"#f87171",marginBottom:16,textAlign:"center",padding:"10px 14px",background:"rgba(248,113,113,0.06)",borderRadius:10,border:"1px solid rgba(248,113,113,0.12)"}}>{loginError}</div>}
-          <button id="loginBtn" onClick={async()=>{setLoginError("");const u=document.getElementById("lu").value.trim().toLowerCase();const p=document.getElementById("lp").value;if(!u||!p){setLoginError("Enter username and password");return}const user=await db.loginUser(u,p);if(user){networkSignIn(u,p);setCurrentUser(user);sessionStorage.setItem("mw_user",JSON.stringify(user))}else{setLoginError("Invalid username or password")}}} style={{width:"100%",padding:"14px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#2dd4bf,#14b8a6)",color:"#000",fontSize:15,fontWeight:700,cursor:"pointer",fontFamily:"'Satoshi',sans-serif",transition:"all 0.2s",boxShadow:"0 4px 20px rgba(45,212,191,0.25)"}} onMouseEnter={e=>{e.currentTarget.style.transform="translateY(-1px)";e.currentTarget.style.boxShadow="0 8px 28px rgba(45,212,191,0.35)"}} onMouseLeave={e=>{e.currentTarget.style.transform="translateY(0)";e.currentTarget.style.boxShadow="0 4px 20px rgba(45,212,191,0.25)"}}>Sign In</button>
+          <button id="loginBtn" onClick={async()=>{setLoginError("");const u=document.getElementById("lu").value.trim().toLowerCase();const p=document.getElementById("lp").value;if(!u||!p){setLoginError("Enter username and password");return}const r=await db.loginUser(u,p);if(r.user)enter(r.user);else setLoginError(r.error)}} style={{width:"100%",padding:"14px",borderRadius:12,border:"none",background:"linear-gradient(135deg,#2dd4bf,#14b8a6)",color:"#000",fontSize:15,fontWeight:700,cursor:"pointer",fontFamily:"'Satoshi',sans-serif",transition:"all 0.2s",boxShadow:"0 4px 20px rgba(45,212,191,0.25)"}} onMouseEnter={e=>{e.currentTarget.style.transform="translateY(-1px)";e.currentTarget.style.boxShadow="0 8px 28px rgba(45,212,191,0.35)"}} onMouseLeave={e=>{e.currentTarget.style.transform="translateY(0)";e.currentTarget.style.boxShadow="0 4px 20px rgba(45,212,191,0.25)"}}>Sign In</button>
         </div></>
       }
 
@@ -2624,8 +2598,8 @@ function MidwestAIOSInner() {
 
 const sharedScreen = sharedQuote ? <ShareQuotePortal quoteData={sharedQuote} onApprove={()=>setSharedQuote({...sharedQuote,approved:true})}/> : null;
   if (sharedScreen) return sharedScreen;
-  if (!appReady) return loadingScreen;
   if (!currentUser) return loginScreen;
+  if (!appReady) return loadingScreen;
 
 
   return (
@@ -2691,8 +2665,9 @@ const sharedScreen = sharedQuote ? <ShareQuotePortal quoteData={sharedQuote} onA
           <div style={{display:"flex",alignItems:"center",justifyContent:"flex-end",gap:8,marginBottom:8}}>
             {onlineUsers.length>0&&<div style={{display:"flex",alignItems:"center",gap:4,marginRight:4}}>{onlineUsers.slice(0,5).map((u,i)=><div key={u.user_id||i} title={u.name+" ("+u.role+")"} style={{width:24,height:24,borderRadius:"50%",border:"2px solid #000",marginLeft:i>0?-8:0,zIndex:5-i,display:"flex",alignItems:"center",justifyContent:"center",fontSize:10,fontWeight:700,color:"#000",background:u.role==="admin"?"#2dd4bf":u.role==="office"?"#a78bfa":"#fbbf24",position:"relative"}}>{u.avatar?<img src={u.avatar} style={{width:20,height:20,borderRadius:"50%",objectFit:"cover"}}/>:(u.name||"?")[0]}<div style={{position:"absolute",bottom:-1,right:-1,width:8,height:8,borderRadius:"50%",background:"#34d399",border:"1.5px solid #000"}}/></div>)}{onlineUsers.length>5&&<span style={{fontSize:10,color:"#525252",marginLeft:4}}>+{onlineUsers.length-5}</span>}<span style={{fontSize:10,color:"#34d399",marginLeft:4}}>{onlineUsers.length} online</span></div>}
             {realtimeStatus==="connected"&&<div title="Real-time sync active" style={{width:6,height:6,borderRadius:"50%",background:"#34d399",boxShadow:"0 0 6px rgba(52,211,153,0.5)"}}/>}
-            <ViewAsPicker signedInUser={signedInUser} viewing={viewAsUser} fetchUsers={()=>db.fetchUsers()} fetchLog={()=>db.viewAsLog()} onPick={startViewAs}/>{!currentUser?.viewedBy&&<NetworkBell pilotState={networkPilot} page={page} setPage={ctx.setPage} screen={(navItems.find(n=>n.id===page)||{}).label||String(page||"").replace(/([a-z])([0-9A-Z])/g,"$1 $2").replace(/^./,c=>c.toUpperCase())}/>}<span style={{fontSize:12,color:"#a3a3a3"}}>{currentUser?.name}</span><Badge label={userRole} color={userRole==="admin"?"#2dd4bf":userRole==="office"?"#a78bfa":"#fbbf24"}/>{clerkEnabled&&clerkAuth.isSignedIn?<UserButton afterSignOutUrl="/" appearance={{elements:{avatarBox:{width:28,height:28}}}}/>:<button onClick={logout} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #222",background:"transparent",color:"#737373",fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}} onMouseEnter={e=>e.currentTarget.style.color="#f87171"} onMouseLeave={e=>e.currentTarget.style.color="#737373"}>Logout</button>}</div>
+            <ViewAsPicker signedInUser={signedInUser} viewing={viewAsUser} fetchUsers={()=>db.fetchUsers()} fetchLog={()=>db.viewAsLog()} onPick={startViewAs}/>{!currentUser?.viewedBy&&<NetworkBell pilotState={networkPilot} page={page} setPage={ctx.setPage} screen={(navItems.find(n=>n.id===page)||{}).label||String(page||"").replace(/([a-z])([0-9A-Z])/g,"$1 $2").replace(/^./,c=>c.toUpperCase())}/>}{!viewAsUser&&<PasskeyManager passkeys={passkeys} setPasskeys={setPasskeys}/>}<span style={{fontSize:12,color:"#a3a3a3"}}>{currentUser?.name}</span><Badge label={userRole} color={userRole==="admin"?"#2dd4bf":userRole==="office"?"#a78bfa":"#fbbf24"}/>{clerkEnabled&&clerkAuth.isSignedIn?<UserButton afterSignOutUrl="/" appearance={{elements:{avatarBox:{width:28,height:28}}}}/>:<button onClick={logout} style={{padding:"4px 10px",borderRadius:6,border:"1px solid #222",background:"transparent",color:"#737373",fontSize:11,cursor:"pointer",fontFamily:"inherit",transition:"all 0.15s"}} onMouseEnter={e=>e.currentTarget.style.color="#f87171"} onMouseLeave={e=>e.currentTarget.style.color="#737373"}>Logout</button>}</div>
           <ViewAsBanner user={currentUser} onExit={stopViewAs}/>
+          {!viewAsUser&&<PasskeySetup key={signedInUser.id} user={signedInUser} passkeys={passkeys} setPasskeys={setPasskeys}/>}
           {page==="dashboard"&&<Dashboard {...ctx}/>}
           {page==="jobs"&&<JobsPage {...ctx}/>}
           {page==="directory"&&<DirectoryPage {...ctx}/>}
@@ -3208,7 +3183,7 @@ function JobsPage(ctx){
           aiText+='=== Sheet: '+sn2+' ('+rows2.length+' rows) ===\n';
           rows2.forEach((row2,ri2)=>{if(hr2[ri2]&&hr2[ri2].hidden)return;const cells2=row2.map(c2=>String(c2||'').replace(/\s*[\r\n]+\s*/g,' ').trim()).filter(Boolean);if(cells2.length>=2)aiText+='R'+ri2+': '+cells2.join(' | ')+'\n'});
           aiText+='\n'}
-        fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
           image_data:btoa(unescape(encodeURIComponent(aiText))),media_type:'text/plain',scan_type:'quote_document',
           extra_context:'This is a furniture dealer quote spreadsheet for Midwest Educational Furnishings. Extract EVERY furniture line item. Return the total item count and verify the Your Price Extended grand total.'
         })}).then(r=>r.json()).then(resp=>{
@@ -3228,7 +3203,7 @@ function JobsPage(ctx){
       const reader=new FileReader();
       const base64=await new Promise((res,rej)=>{reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});
       const mediaType=file.type||'application/pdf';
-      const resp=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:base64,media_type:mediaType,scan_type:'quote_document'})});
+      const resp=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:base64,media_type:mediaType,scan_type:'quote_document'})});
       if(!resp.ok)throw new Error('AI scan failed: '+resp.status);
       const scanData=await resp.json();
       const text=((scanData.content||[]).find(b=>b.type==='text')?.text||'').trim();
@@ -3300,7 +3275,7 @@ IMPORTANT: Always include the JSON block when the user asks you to change someth
 
 Never use emoji. Be concise.`;
       const msgs = [...uploadAiChat.slice(-6).map(m => ({role:m.role, content:m.content})), {role:'user', content:query + '\n\nPARSED ITEMS (' + items.length + ' total, showing first 150):\n' + itemSummary + (items.length > 150 ? '\n... and ' + (items.length - 150) + ' more items' : '')}];
-      const resp = await fetch('/api/brain', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({system, messages:msgs, tools:[]})});
+      const resp = await authFetch('/api/brain', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({system, messages:msgs, tools:[]})});
       const data = await resp.json();
       const text = (data.content||[]).filter(b => b.type === 'text').map(b => b.text).join('\n');
       // Parse action JSON from response
@@ -3647,7 +3622,7 @@ function JobDetail({job,ctx}){
         const reader=new FileReader();
         const base64=await new Promise((res,rej)=>{reader.onload=()=>res(reader.result.split(',')[1]);reader.onerror=rej;reader.readAsDataURL(file)});
         const mediaType=file.type||'application/pdf';
-        const resp=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:base64,media_type:mediaType,scan_type:'quote_document'})});
+        const resp=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:base64,media_type:mediaType,scan_type:'quote_document'})});
         if(!resp.ok)throw new Error('AI scan failed: '+resp.status);
         const scanData=await resp.json();
         const text=((scanData.content||[]).find(b=>b.type==='text')?.text||'').trim();
@@ -4753,7 +4728,7 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
         const intro='<div style="font-family:Arial,sans-serif;padding:20px 24px 0;text-align:left"><p style="font-size:14px;color:#222;line-height:1.6;margin:0 0 8px;text-align:left">Hello,</p><p style="font-size:14px;color:#222;line-height:1.6;margin:0 0 8px;text-align:left">Please see the '+docTitle.toLowerCase()+' below'+((doc.data.invoiceNum||doc.data.docNum)?' ('+(doc.data.invoiceNum||doc.data.docNum)+')':'')+'. Let me know if you have any questions.</p>'+shareLinkBlock+payLinkBlock+'<p style="font-size:14px;color:#222;line-height:1.6;margin:0 0 16px;text-align:left">Thank you,<br/>Midwest Educational Furnishings</p><div style="height:1px;background:#e5e5e5;margin:8px 0 24px"></div></div>';
         wrapper='<div style="font-family:Arial,Helvetica,sans-serif;background:#fff;color:#111;text-align:left">'+intro+'<div style="padding:0 24px 24px;text-align:left">'+docHtml+'</div></div>';
       }
-      const resp=await fetch('/api/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:emailTo,from:emailFrom,subject:emailSubject,html:wrapper})});
+      const resp=await authFetch('/api/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:emailTo,from:emailFrom,subject:emailSubject,html:wrapper})});
       const data=await resp.json();
       if(resp.ok){notify("Email sent to "+emailTo);if(doc.data?.docNum)setDocStatus(doc.data.docNum,'sent');setEmailModal(null);setEmailTo("");setEmailSubject("");setEmailBody("")}
       else{notify("Email error: "+(data.error||"Failed"),"error")}
@@ -6175,7 +6150,7 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
                       reader.onload=async()=>{
                         const base64=reader.result.split(',')[1];
                         const mediaType=file.type||'application/pdf';
-                        const resp=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:base64,mediaType,prompt:'Extract the invoice number from this vendor invoice document. Return ONLY the invoice number/reference number, nothing else. If you cannot find one, return "NOT FOUND".'})});
+                        const resp=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:base64,mediaType,prompt:'Extract the invoice number from this vendor invoice document. Return ONLY the invoice number/reference number, nothing else. If you cannot find one, return "NOT FOUND".'})});
                         if(resp.ok){
                           const data=await resp.json();
                           const invNum=(data.text||'').trim();
@@ -6679,7 +6654,7 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
           let synced=0;
           for(const sess of stripeSessions){
             try{
-              const r=await fetch('/api/stripe-pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check_status',session_id:sess.session_id})});
+              const r=await authFetch('/api/stripe-pay',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'check_status',session_id:sess.session_id})});
               const data=await r.json();
               if(data.status==='paid'){
                 // Auto-log the payment
@@ -6762,7 +6737,7 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
                   const base64=reader.result.split(',')[1];
                   const mediaType=file.type||'application/pdf';
                   try{
-                    const resp=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:base64,mediaType,prompt:'Extract from this payment document: 1) check number or reference number, 2) payment date (format YYYY-MM-DD), 3) payment method (check, ach, credit_card, cash, or other), 4) amount. Return ONLY a JSON object like: {"ref":"12345","date":"2026-03-28","method":"check","amount":"5000.00"}. If a field is not found, use empty string.'})});
+                    const resp=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image:base64,mediaType,prompt:'Extract from this payment document: 1) check number or reference number, 2) payment date (format YYYY-MM-DD), 3) payment method (check, ach, credit_card, cash, or other), 4) amount. Return ONLY a JSON object like: {"ref":"12345","date":"2026-03-28","method":"check","amount":"5000.00"}. If a field is not found, use empty string.'})});
                     if(resp.ok){
                       const data=await resp.json();
                       const text=(data.text||'').trim();
@@ -6816,7 +6791,7 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
               const doc=invoiceForIssue(previewDoc);const payload=invoiceCheckoutPayload(doc);
               if(!payload){notify("Enter a positive amount and a valid invoice number first","error");return}
               setStripeLoading(true);
-              try{const r=await fetch("/api/stripe-pay",{method:"POST",headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+              try{const r=await authFetch("/api/stripe-pay",{method:"POST",headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
                 const data=await r.json();if(r.ok&&data.url){
                   const session={url:data.url,session_id:data.session_id,created:new Date().toISOString(),amount:doc.data.total,invoiceNum:doc.data.invoiceNum,jobId:doc.job.id};
                   setDocStatus(doc.data.invoiceNum+'__stripe',session);

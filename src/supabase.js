@@ -1,15 +1,14 @@
 import { persistCatalog } from './catalogLifecycle.js';
 import { isBusinessDate } from './businessDate.js';
-// Supabase Client -- Pure fetch(), zero npm packages
+// fetch in this file is the signed-in person's own (it carries their login), never the browser's plain one.
+import { ANON as KEY, authFetch as fetch, authCall, openSession, sessionToken, freshLogin, onLogin } from './session.js';
+// Supabase Client -- Pure fetch(), zero npm packages. Every call goes as the signed-in person (src/session.js).
 
 const URL = 'https://kogjthgceejpzxnekprr.supabase.co/rest/v1';
 const SUPABASE_PROJECT = 'kogjthgceejpzxnekprr';
-const KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo';
 const REALTIME_URL = 'wss://' + SUPABASE_PROJECT + '.supabase.co/realtime/v1/websocket?apikey=' + KEY + '&vsn=1.0.0';
 
 const hdrs = {
-  'apikey': KEY,
-  'Authorization': 'Bearer ' + KEY,
   'Content-Type': 'application/json',
   'Prefer': 'return=representation',
 };
@@ -84,15 +83,6 @@ async function deleteRow(table, id) {
     });
     return { ok: r.ok };
   } catch (e) { console.error('Delete ' + table + ':', e); return { ok: false }; }
-}
-
-async function deleteAll(table) {
-  try {
-    const r = await fetch(URL + '/' + table + '?id=not.is.null', {
-      method: 'DELETE', headers: hdrs,
-    });
-    return { ok: r.ok };
-  } catch (e) { console.error('DeleteAll ' + table + ':', e); return { ok: false }; }
 }
 
 // ---- MAPPERS: App state <-> Supabase row ----
@@ -287,8 +277,6 @@ const rpc = async (fn, args) => {
   if (!r.ok) return null;
   return await r.json();
 };
-// The admin session made at sign-in (mw_login), kept with the signed-in user for this tab only.
-const sessionToken = () => { try { const u = JSON.parse(sessionStorage.getItem('mw_user') || 'null'); return u && typeof u.session === 'string' ? u.session : ''; } catch (e) { return ''; } };
 
 async function fetchUsers() {
   try {
@@ -298,11 +286,10 @@ async function fetchUsers() {
   } catch (e) { console.error('Fetch users:', e); return null; }
 }
 
+// { user } or { error }: a wrong password, too many tries and no connection each say so.
 async function loginUser(username, password) {
-  try {
-    const u = await rpc('mw_login', { p_username: String(username || ''), p_password: String(password || '') });
-    return u && typeof u === 'object' && typeof u.id === 'string' ? u : null;
-  } catch (e) { console.error('Login:', e); return null; }
+  const a = await authCall('password', { username: String(username || ''), password: String(password || '') });
+  return a.ok && a.user && a.token ? { user: openSession(a) } : { error: a.error || 'Sign-in could not finish just now. Try again.' };
 }
 
 // { ok, code? } code 'signin': this tab has no admin session (signed in before Nov 26 2026): sign out and in again.
@@ -332,22 +319,33 @@ async function deleteUser(id) {
 
 // ---- REALTIME ----
 class RealtimeConnection {
-  constructor() { this.ws = null; this.ref = 0; this.heartbeat = null; this.listeners = {}; this.connected = false; }
+  constructor() { this.ws = null; this.ref = 0; this.heartbeat = null; this.listeners = {}; this.connected = false; this.wanted = false; this.opening = false; this.topics = []; }
 
-  connect() {
-    if (this.ws) return;
+  // Live updates arrive as the signed-in person too: each table is joined with their login, and a renewed login is handed
+  // over while the line is open (about once an hour).
+  async connect() {
+    this.wanted = true;
+    if (this.ws || this.opening) return;
+    this.opening = true;
+    let jwt = ''; try { jwt = await freshLogin(); } catch { }
+    this.opening = false;
+    if (!this.wanted || this.ws) return;
+    if (!jwt) { setTimeout(() => { if (this.wanted) this.connect(); }, 5000); return; }
     try {
       this.ws = new WebSocket(REALTIME_URL);
+      this.topics = [];
+      if (!this.unlogin) this.unlogin = onLogin(t => this.topics.forEach(topic => this._send({ topic, event: 'access_token', payload: { access_token: t }, ref: String(++this.ref) })));
       this.ws.onopen = () => {
         this.connected = true;
         // Start heartbeat every 30s
         this.heartbeat = setInterval(() => { this._send({ topic: 'phoenix', event: 'heartbeat', payload: {}, ref: String(++this.ref) }); }, 30000);
         // Subscribe to all tables we care about
         ['jobs', 'line_items', 'vendors', 'customers', 'reps', 'sops'].forEach(table => {
+          this.topics.push('realtime:public:' + table);
           this._send({
             topic: 'realtime:public:' + table,
             event: 'phx_join',
-            payload: { config: { postgres_changes: [{ event: '*', schema: 'public', table }] } },
+            payload: { config: { postgres_changes: [{ event: '*', schema: 'public', table }] }, access_token: jwt },
             ref: String(++this.ref)
           });
         });
@@ -355,7 +353,7 @@ class RealtimeConnection {
         this._send({
           topic: 'realtime:presence:midwest-aios',
           event: 'phx_join',
-          payload: {},
+          payload: { access_token: jwt },
           ref: String(++this.ref)
         });
       };
@@ -384,8 +382,8 @@ class RealtimeConnection {
         this.connected = false;
         if (this.heartbeat) clearInterval(this.heartbeat);
         this.ws = null;
-        // Auto-reconnect after 3s
-        setTimeout(() => this.connect(), 3000);
+        // Auto-reconnect after 3s, unless the person signed out
+        setTimeout(() => { if (this.wanted) this.connect(); }, 3000);
       };
       this.ws.onerror = () => { if (this.ws) this.ws.close(); };
     } catch {}
@@ -410,6 +408,8 @@ class RealtimeConnection {
   }
 
   disconnect() {
+    this.wanted = false;
+    if (this.unlogin) { this.unlogin(); this.unlogin = null; }
     if (this.heartbeat) clearInterval(this.heartbeat);
     if (this.ws) this.ws.close();
     this.ws = null; this.connected = false;
@@ -540,18 +540,6 @@ export const db = {
       return r.ok;
     } catch (e) { return false; }
   },
-  async seed(initJobs, initLI, initV, initC, initR) {
-    await deleteAll('line_items');
-    await deleteAll('jobs');
-    await Promise.all([deleteAll('vendors'), deleteAll('customers'), deleteAll('reps')]);
-    await Promise.all([
-      upsertMany('vendors', initV.map(vendorToDb)),
-      upsertMany('customers', initC.map(custToDb)),
-      upsertMany('reps', initR.map(repToDb)),
-    ]);
-    await upsertMany('jobs', initJobs.map(jobToDb));
-    await upsertMany('line_items', initLI.map(liToDb));
-  },
   // Authoritative sops read used by the Plaid sync dedup guard. Returns null on
   // any failure (fetchAll never returns partials), so the sync can abort safely.
   async fetchSops() { const s = await fetchAll('sops'); return s ? s.map(sopFromDb) : null; },
@@ -579,15 +567,6 @@ export const db = {
   async deleteUser(id) { return deleteUser(id); },
   async viewAs(asId, action) { return viewAs(asId, action); },
   async viewAsLog() { return viewAsLog(); },
-  async seedSafe(initJobs, initLI, initV, initC, initR) {
-    await Promise.all([
-      upsertMany('vendors', initV.map(vendorToDb)),
-      upsertMany('customers', initC.map(custToDb)),
-      upsertMany('reps', initR.map(repToDb)),
-    ]);
-    await upsertMany('jobs', initJobs.map(jobToDb));
-    await upsertMany('line_items', initLI.map(liToDb));
-  },
   async batchSaveVendors(vs) { return upsertMany('vendors', vs.map(vendorToDb)); },
   async batchSaveCustomers(cs) { return upsertMany('customers', cs.map(custToDb)); },
   async batchSaveReps(rs) { return upsertMany('reps', rs.map(repToDb)); },
@@ -606,7 +585,7 @@ export const db = {
       const storageUrl = 'https://' + SUPABASE_PROJECT + '.supabase.co/storage/v1/object/' + bucket + '/' + path;
       const r = await fetch(storageUrl, {
         method: 'POST',
-        headers: { 'apikey': KEY, 'Authorization': 'Bearer ' + KEY, 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' },
+        headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' },
         body: file
       });
       if (!r.ok) { const err = await r.text(); console.error('Upload error:', err); return null; }

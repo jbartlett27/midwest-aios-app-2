@@ -1,6 +1,8 @@
+import {signedIn} from './signed-in.mjs';
 import {JSDOM} from 'jsdom';import {createRequire} from 'node:module';import assert from 'node:assert/strict';
 const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,localStorage:dom.window.localStorage,sessionStorage:dom.window.sessionStorage,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:f=>setTimeout(()=>f(performance.now()+1000),0),cancelAnimationFrame:clearTimeout});
+signedIn();
 window.matchMedia=()=>({matches:false,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});globalThis.matchMedia=window.matchMedia;
 Object.defineProperty(globalThis,'navigator',{value:window.navigator,configurable:true});navigator.clipboard={writeText:async()=>{}};
 globalThis.fetch=async()=>{throw new Error('unexpected network call')};
@@ -48,7 +50,7 @@ const dashboard=createRoot(document.getElementById('root'));await act(async()=>d
 assert.match(document.body.textContent,/1 overdue invoices \(\$250\.00\)/,'dashboard displays unpaid remainder for past-due invoice only');
 await act(async()=>dashboard.unmount());console.log('PASS rendered dashboard ledger and overdue balance');
 // Exercise the actual shell with a synthetic session and an entirely fake database.
-window.scrollTo=()=>{};sessionStorage.setItem('mw_user',JSON.stringify({id:'TEST',name:'Test Admin',email:'admin@example.test',role:'admin'}));
+window.scrollTo=()=>{};signedIn();
 __db.loadAll=async()=>({jobs:[job],lineItems:items,vendors:props.vendors,customers:props.customers,reps:props.reps,sops:ledgerSops});
 __db.onTableChange=()=>()=>{};__db.onPresence=()=>()=>{};
 for(const name of ['fetchSops','fetchTombstones','fetchPeriodLocks','fetchAccounts'])__db[name]=async()=>[];

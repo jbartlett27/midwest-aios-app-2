@@ -1,3 +1,4 @@
+import {signedIn} from './signed-in.mjs';
 import {build} from 'esbuild';
 import {JSDOM} from 'jsdom';
 import {createRequire} from 'node:module';
@@ -39,6 +40,7 @@ await build({
 });
 const dom = new JSDOM('<div id="root"></div>', {url: 'http://localhost/'});
 Object.assign(globalThis, {window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: (f) => setTimeout(() => f(performance.now() + 1e6), 0), cancelAnimationFrame: clearTimeout});
+signedIn();
 window.matchMedia = () => ({matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}}); globalThis.matchMedia = window.matchMedia;
 window.HTMLElement.prototype.scrollIntoView = () => {}; window.scrollTo = () => {};
 const prints = []; window.open = () => ({closed: false, print() {}, document: {write: (h) => prints.push(h), close() {}}});

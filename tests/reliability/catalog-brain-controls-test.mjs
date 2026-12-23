@@ -1,3 +1,4 @@
+import {signedIn} from './signed-in.mjs';
 import {build} from 'esbuild';
 import {JSDOM} from 'jsdom';
 import {createRequire} from 'node:module';
@@ -24,6 +25,7 @@ await build({entryPoints:[src+'/App2.jsx'],bundle:true,format:'cjs',platform:'no
 }}]});
 const dom=new JSDOM('<div id="root"></div>',{url:'http://localhost/'});
 Object.assign(globalThis,{window:dom.window,document:dom.window.document,HTMLElement:dom.window.HTMLElement,localStorage:dom.window.localStorage,sessionStorage:dom.window.sessionStorage,IS_REACT_ACT_ENVIRONMENT:true,requestAnimationFrame:f=>setTimeout(()=>f(performance.now()+1000),0),cancelAnimationFrame:clearTimeout});
+signedIn();
 Object.defineProperty(globalThis,'navigator',{value:window.navigator,configurable:true});window.matchMedia=()=>({matches:false,addListener(){},removeListener(){},addEventListener(){},removeEventListener(){}});globalThis.matchMedia=window.matchMedia;
 const require=createRequire(import.meta.url);const React=require('react');const {act}=React;const {createRoot}=require('react-dom/client');
 globalThis.__db=new Proxy({fetchPeriodLocks:async()=>[]},{get:(o,k)=>o[k]||(()=>{throw Error('Unexpected db '+String(k));})});

@@ -6,6 +6,7 @@
 // The libraries (pdf.js to read, pdf-lib to split) load from a pinned CDN version when first needed, so
 // nothing is added to the app bundle. Every outside dependency is injected, so tests run offline.
 
+import { authFetch } from './session.js';
 export const PDFJS_VERSION = '4.10.38';
 export const PDFLIB_VERSION = '1.17.1';
 const PDFJS_BASES = [
@@ -507,7 +508,7 @@ export async function ingestCatalog({ file, vendor, title, edition, hasPrices = 
 // The server downloads the vendor's PDF into storage pieces (see api/catalog.js); here they are joined back
 // into one file that goes through ingestCatalog like an upload. A link to a web page answers with the PDF
 // links found on it instead: {links, page, title}.
-export async function fetchCatalogFromLink({ url, vendor, api = '/api/catalog', fetchImpl = (u, o) => fetch(u, o), onProgress = () => {}, isCancelled = () => false }) {
+export async function fetchCatalogFromLink({ url, vendor, api = '/api/catalog', fetchImpl = authFetch, onProgress = () => {}, isCancelled = () => false }) {
   const link = String(url == null ? '' : url).trim();
   if (!/^https?:\/\/[^\s]+$/i.test(link)) throw new Error('Paste the full link, starting with https://');
   if (!vendor || !vendor.id) throw new Error('Pick a vendor first.');
@@ -535,13 +536,13 @@ export async function fetchCatalogFromLink({ url, vendor, api = '/api/catalog', 
 }
 
 // Empties the temporary download pieces; never throws.
-export async function clearDownload({ vendor, token, pieces, api = '/api/catalog', fetchImpl = (u, o) => fetch(u, o) }) {
+export async function clearDownload({ vendor, token, pieces, api = '/api/catalog', fetchImpl = authFetch }) {
   if (!token || !vendor || !vendor.id) return;
   try { await fetchImpl(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'clear', vendorId: vendor.id, token, count: pieces || 0 }) }); } catch { /* temporary pieces stay; harmless */ }
 }
 
 // The AI reader for pages that name products without codes (api/catalog.js "products").
-export function aiProductsVia(api = '/api/catalog', fetchImpl = (u, o) => fetch(u, o)) {
+export function aiProductsVia(api = '/api/catalog', fetchImpl = authFetch) {
   return async (pages) => {
     const r = await fetchImpl(api, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'products', pages }) });
     let j = null;

@@ -14,11 +14,9 @@
 // src/supabase.js ("Pure fetch(), zero npm packages"). Nothing new to install,
 // nothing new that can fail at build time.
 
+import { serverKey, dbHeaders, staffOf } from './_staff.js';
+
 const SUPABASE_REST = 'https://kogjthgceejpzxnekprr.supabase.co/rest/v1';
-// Same anon key the browser already uses to read and write sops. If a service
-// role key is present on the server we prefer it, but the anon key is the
-// proven path -- the app writes tasks with it every day.
-const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo';
 const CANONICAL_ORIGIN = 'https://midwestaios.com';
 const TASK_TZ = 'America/Chicago';
 // If the cron misses a day (a deploy window, an outage), a task due yesterday
@@ -42,11 +40,7 @@ const daysApart = (from, to) =>
 const esc = (s) => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-const sbHeaders = (key) => ({
-  'apikey': key,
-  'Authorization': 'Bearer ' + key,
-  'Content-Type': 'application/json',
-});
+const sbHeaders = (key) => ({ ...dbHeaders(key), 'Content-Type': 'application/json' });
 
 // The reminder body. Same shape as the in-app task notification so the two do
 // not read like they came from different systems.
@@ -98,8 +92,13 @@ export default async function handler(req, res) {
     }
   }
 
-  const dry = String((req.query && req.query.dry) || '') === '1';
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || ANON_KEY;
+  // Anyone can start this run (it cannot send twice), but only signed-in staff may read what it found: who is assigned
+  // what, and their addresses. Everyone else, the scheduler included, gets counts.
+  const wantsDry = String((req.query && req.query.dry) || '') === '1';
+  const staff = (await staffOf(req)).person;
+  if (wantsDry && !staff) return res.status(401).json({ error: 'Sign in to preview reminders.' });
+  const dry = wantsDry;
+  const key = await serverKey(req);
   const today = todayInTz();
 
   try {
@@ -158,7 +157,7 @@ export default async function handler(req, res) {
           // and Resend handling stay in exactly one place.
           const r = await fetch(CANONICAL_ORIGIN + '/api/send-email', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },   // send-email answers signed-in people and this server
             body: JSON.stringify({ to: t.email, from: SENDER, subject, html }),
           });
           if (r.ok) { anyOk = true; sent.push({ task: item.task.text, to: t.email }); }
@@ -187,7 +186,7 @@ export default async function handler(req, res) {
     return res.status(200).json({
       ok: true, dryRun: dry, today,
       scanned: Array.isArray(rows) ? rows.length : 0,
-      dueNow: due.length, sent, failed, skipped,
+      dueNow: due.length, ...(staff ? { sent, failed, skipped } : { sent: sent.length, failed: failed.length, skipped: skipped.length }),
     });
   } catch (err) {
     return res.status(500).json({ error: 'Reminder run failed: ' + (err && err.message) });

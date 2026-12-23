@@ -4,6 +4,7 @@
 // Domain: mwfurnishings.com (verified in Resend)
 // Setup: RESEND_API_KEY in Vercel Environment Variables
 // ═══════════════════════════════════════════════════════════════
+import { requireStaff } from './_staff.js';
 
 const VERIFIED_DOMAIN = 'mwfurnishings.com';
 const DEFAULT_SENDER = 'quotes@mwfurnishings.com';
@@ -35,12 +36,10 @@ function extractBareEmail(s) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only' });
+  if (!(await requireStaff(req, res))) return;   // signed-in Midwest people only
 
   const apiKey = process.env.RESEND_API_KEY;
   if (!apiKey) {

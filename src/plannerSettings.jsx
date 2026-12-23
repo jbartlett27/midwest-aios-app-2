@@ -1,6 +1,7 @@
 // Users & Permissions >> Furniture Planner booking. Who a planner customer can book a call with after "Request a priced
 // quote" (/plan). One booking link per rep, a default rep, and the calendar emails that tell the server which rep a
 // confirmed booking belongs to. Saved as the PLANNER_SETTINGS row; no code change to swap reps or add routing later.
+import { SB, authFetch } from "./session.js";
 import React, { useState, useEffect } from "react";
 import { catalogRecords, loadCatalog } from './vendorCatalog.js';
 import { publicCatalogs } from './planCatalog.js';
@@ -9,7 +10,6 @@ import { vendorResearchOverview, suggestVendorTags, topPurchases, mergeTags } fr
 
 export const PLANNER_SETTINGS_ID = "PLANNER_SETTINGS";
 // The same public key the app already uses (src/supabase.js); planner_spend_get only reads a total.
-const ANON = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo";
 export function readPlannerSettings(customSops) {
   const row = (customSops || []).find((s) => s && s.id === PLANNER_SETTINGS_ID);
   try { const v = JSON.parse((row && row.content) || "{}"); return v && typeof v === "object" ? v : {}; } catch (e) { return {}; }
@@ -79,7 +79,7 @@ export function PlannerBookingCard({ reps, customSops, addSop, notify }) {
   const [theme, setTheme] = useState(saved.theme === "dark" ? "dark" : "light");
   const [limit, setLimit] = useState(String(saved.dailyLimit != null ? saved.dailyLimit : 10));
   const [spent, setSpent] = useState(null);
-  useEffect(() => { fetch("https://kogjthgceejpzxnekprr.supabase.co/rest/v1/rpc/planner_spend_get", { method: "POST", headers: { apikey: ANON, Authorization: "Bearer " + ANON, "Content-Type": "application/json" }, body: "{}" }).then((r) => r.json()).then((c) => setSpent(Number(c) || 0)).catch(() => setSpent(null)); }, []);
+  useEffect(() => { authFetch(SB + "/rest/v1/rpc/planner_spend_get", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" }).then((r) => r.json()).then((c) => setSpent(Number(c) || 0)).catch(() => setSpent(null)); }, []);
   const [rows, setRows] = useState(() => Object.fromEntries(selling.map((r) => [r.id, rowFor(r)])));
   useEffect(() => { setRows((x) => { const n = { ...x }; selling.forEach((r) => { if (!n[r.id]) n[r.id] = rowFor(r); }); return n; }); }, [reps]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (id, k) => (e) => setRows((x) => ({ ...x, [id]: { ...x[id], [k]: k === "offer" ? e.target.checked : e.target.value } }));
@@ -114,7 +114,7 @@ export function PlannerBookingCard({ reps, customSops, addSop, notify }) {
     if (!token) { setLink(rep.id, { note: "Paste the token from Calendly first." }); return; }
     setLink(rep.id, { busy: true, note: "" });
     try {
-      const r = await fetch("/api/plan?op=calendly-connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
+      const r = await authFetch("/api/plan?op=calendly-connect", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) });
       const c = await r.json().catch(() => ({}));
       if (!r.ok || !c.ok) { setLink(rep.id, { busy: false, token: "", note: c.error || "Calendly could not be reached. Try again in a minute." }); return; }
       const cur = rows[rep.id] || rowFor(rep);

@@ -1,9 +1,9 @@
+import { requireStaff } from './_staff.js';
+
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!(await requireStaff(req, res))) return;   // signed-in Midwest people only
 
   const SECRET = process.env.STRIPE_SECRET_KEY;
   if (!SECRET) return res.status(500).json({ error: 'STRIPE_SECRET_KEY not set in Vercel environment variables. Go to Vercel > Settings > Environment Variables and add it.' });

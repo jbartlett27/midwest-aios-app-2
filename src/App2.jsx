@@ -9,6 +9,7 @@ import { groundingSources, groundingGaps, groundingNudge, groundingNotice } from
 import { ingestCatalog as ciIngest, normalizeCatalogEdition as ciEdition, fetchCatalogFromLink as ciFromLink, clearDownload as ciClearDownload, aiProductsVia as ciAiProducts } from './catalogIngest.js';
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
+import { authFetch } from './session.js';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, isSalesRep, isoDay, openLink, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
@@ -1163,7 +1164,7 @@ function TasksKanban({jobs,allJobs,reps,updateJob,notify,customSops,addSop,delet
       let okCount = 0; const failures = [];
       for (const t of targets) {
         try {
-          const resp = await fetch('/api/send-email', {
+          const resp = await authFetch('/api/send-email', {
             method: 'POST',
             headers: {'Content-Type':'application/json'},
             body: JSON.stringify({to: t.email, from: fromEmail, subject, html})
@@ -1652,7 +1653,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     if (!raw.trim()) return raw;
     setIsCleaningTranscript(true);
     try {
-      const resp = await fetch("/api/brain", {
+      const resp = await authFetch("/api/brain", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           system: "You are a transcript cleaner for a furniture business called Midwest Educational Furnishings. Fix the speech-to-text transcript below. Rules:\n1. Fix capitalization, punctuation, and grammar\n2. Fix industry terms: KI, Virco, Marco, NPS (National Public Seating), Ruckus, MyPlace, STEM, CUSD, USD, DuPage, Naperville, Glenbrook, Kildeer\n3. Fix common mishearings: 'ki' -> 'KI', 'marco' -> 'Marco', 'virco' -> 'Virco', 'nps' -> 'NPS', 'see you SD' -> 'CUSD', 'do page' -> 'DuPage'\n4. Fix numbers and dollar amounts: 'three hundred dollars' -> '$300', 'twenty five' -> '25'\n5. Keep the meaning identical. Do NOT add content, rephrase, or summarize.\n6. Return ONLY the cleaned transcript text. No quotes, no explanation, no preamble.",
@@ -2415,7 +2416,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         const f=getJobFinancials(job.id);const cust=customers.find(c=>c.id===job.customer);
         if(f.totalRevenue<=0)return{error:job.name+" has $0 revenue -- cannot create payment link"};
         try{
-          const r=await fetch("/api/stripe-pay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"create_checkout",job_name:job.name,customer_name:cust?.name||"",customer_email:cust?.email||"",amount_cents:Math.round(f.totalRevenue*100),job_id:job.id})});
+          const r=await authFetch("/api/stripe-pay",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"create_checkout",job_name:job.name,customer_name:cust?.name||"",customer_email:cust?.email||"",amount_cents:Math.round(f.totalRevenue*100),job_id:job.id})});
           const data=await r.json();
           if(data.url)return{success:true,message:"Payment link created for "+job.name+" ($"+f.totalRevenue.toLocaleString()+"): "+data.url,paymentUrl:data.url};
           return{error:"Stripe error: "+(data.error||"Failed")};
@@ -2699,7 +2700,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           const resp=await fetch(input.file_url);if(!resp.ok)return{error:"Could not fetch file"};
           const blob=await resp.blob();const reader=new FileReader();
           const base64=await new Promise((res,rej)=>{reader.onload=()=>res(reader.result.split(",")[1]);reader.onerror=rej;reader.readAsDataURL(blob)});
-          const sr=await fetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image_data:base64,media_type:blob.type||"application/pdf",scan_type:input.scan_type||"general",extra_context:input.extra_context||""})});
+          const sr=await authFetch("/api/ai-scan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({image_data:base64,media_type:blob.type||"application/pdf",scan_type:input.scan_type||"general",extra_context:input.extra_context||""})});
           const sd=await sr.json();if(sd.error)return{error:"Scan error: "+(sd.error.message||JSON.stringify(sd.error))};
           return{success:true,message:"Parsed:\n"+(sd.content||[]).filter(b=>b.type==="text").map(b=>b.text).join("\n").slice(0,4000)};
         }catch(e3){return{error:"Parse error: "+e3.message}}
@@ -4828,7 +4829,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
       if (brainAttempt > 0) { await new Promise(r => setTimeout(r, 700 * Math.pow(2, brainAttempt - 1))); }
       brainAttempt++;
       streamPlaceholderIdx = -1;
-      const response = await fetch("/api/brain", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({system:ctx,messages:convo,tools:brainTools,stream:true})});
+      const response = await authFetch("/api/brain", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({system:ctx,messages:convo,tools:brainTools,stream:true})});
       // If server fell back to non-streaming (e.g. error path), parse as JSON.
       const ctype = (response.headers.get("content-type")||"").toLowerCase();
       if (!ctype.includes("text/event-stream")) {
@@ -5364,7 +5365,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           try{
             const bodyHtml=(pendingBrainEmail.body||'').split('\n').map(l=>l.trim()===''?'<br/>':'<p style="font-size:14px;color:#222;line-height:1.6;margin:0 0 8px;text-align:left">'+l.replace(/</g,'&lt;')+'</p>').join('');
             const wrapper='<div style="font-family:Arial,Helvetica,sans-serif;background:#fff;color:#111;padding:24px;text-align:left">'+bodyHtml+'</div>';
-            const resp=await fetch('/api/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:pendingBrainEmail.to,from:pendingBrainEmail.from,subject:pendingBrainEmail.subject,html:wrapper})});
+            const resp=await authFetch('/api/send-email',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({to:pendingBrainEmail.to,from:pendingBrainEmail.from,subject:pendingBrainEmail.subject,html:wrapper})});
             const data=await resp.json();
             if(resp.ok){notify("Email sent to "+pendingBrainEmail.to);setPendingBrainEmail(null)}
             else{notify("Email error: "+(data.error||"Failed"),"error")}
@@ -5405,7 +5406,7 @@ function PlannerFiles({prospect,notify}){
   return <div style={{marginTop:14}} data-planner-files={list.length}>
     <div style={{fontSize:12,color:'#525252',fontFamily:"'JetBrains Mono',monospace",textTransform:'uppercase',letterSpacing:1,marginBottom:6}}>PLANNER FILES ({list.length})</div>
     <div style={{display:'flex',gap:8,flexWrap:'wrap'}}>{list.map(f=>
-      <button key={f.path} type="button" onClick={async()=>{if(!(await openPlannerFile(f)))notify('Could not open '+f.name+'. Try again.')}} title={'Open '+f.name}
+      <button key={f.path} type="button" onClick={async()=>{if(!(await openPlannerFile(f,authFetch)))notify('Could not open '+f.name+'. Try again.')}} title={'Open '+f.name}
         style={{display:'flex',alignItems:'center',gap:10,maxWidth:320,padding:'8px 12px',borderRadius:8,background:'#0f0f0f',border:'1px solid #262626',color:'#f0f0f0',cursor:'pointer',textAlign:'left'}}
         onMouseEnter={e=>{e.currentTarget.style.borderColor='#2dd4bf'}} onMouseLeave={e=>{e.currentTarget.style.borderColor='#262626'}}>
         <span style={{flex:'0 0 auto',fontSize:10,fontWeight:700,color:'#2dd4bf',border:'1px solid #2dd4bf30',background:'#2dd4bf10',borderRadius:5,padding:'3px 6px',fontFamily:"'JetBrains Mono',monospace",letterSpacing:0.5}}>{(PLANNER_FILE_KIND[plannerFileKind(f.type)]||'File').toUpperCase()}</span>
@@ -6763,7 +6764,7 @@ const [tab,setTab]=useState("vendors");
       const tabLabel=tab==='vendors'?'vendors (suppliers, manufacturers, contractors)':tab==='customers'?'customers (schools, districts, organizations)':'sales reps (team members)';
       const fieldList=tab==='vendors'?'name (company), contact (person), email, phone, category (e.g. Furniture, Seating, AV), address':tab==='customers'?'name (organization), contact (person), email, phone, type (one of: '+CUSTOMER_TYPES.join(', ')+'), address':'name, email, territory, tier (Associate, Mid-Level, Senior), commissionRate (decimal, e.g. 0.05 for 5%)';
       const extra='You are extracting '+tabLabel+' records from this document for a furniture dealer business directory. Read carefully and return a JSON object with one key "records" containing an array. Each record must have these fields: '+fieldList+'. Be very strict about field categorization: emails contain @, phones are digit sequences, addresses contain a street number plus street type, names are organization or person names. Never put an email in the phone field, never put a phone in the address field, never put an address in the name field. If a field is not present, return an empty string for it. Skip rows that are headers, totals, or non-record rows. Return ONLY the JSON object, no markdown, no commentary.';
-      const r=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:b64,media_type:mediaType,scan_type:'directory_extract',extra_context:extra})});
+      const r=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:b64,media_type:mediaType,scan_type:'directory_extract',extra_context:extra})});
       const resp=await r.json();
       if(!r.ok||resp.error){notify('AI extraction failed: '+(resp.error||'unknown error'),'error');setEnrichLoading(false);if(enrichUploadRef.current)enrichUploadRef.current.value='';return}
       const text=(resp.content||[])[0]?.text||'';

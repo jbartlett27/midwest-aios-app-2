@@ -57,6 +57,7 @@ let sent=[];const JOIN={'USR-001':'approved'};const BELL_FAKE={};
 const fakeFetch=async(url,init={})=>{
   const u=new URL(url);
   // Midwest's database function mw_check_login: the password is compared there and never read back (Nov 26 2026).
+  if(u.pathname==='/rest/v1/rpc/mw_me'){const row=USERS.find(x=>init.headers.Authorization==='Bearer login.of.'+x.username);return {ok:true,status:200,json:async()=>row?{id:row.id,name:row.name,role:row.role}:null};}
   if(u.hostname==='kogjthgceejpzxnekprr.supabase.co'){assert.equal(u.pathname,'/rest/v1/rpc/mw_check_login','the Network sign-in asks the database function, never the users table');assert.equal(init.method,'POST');const a=JSON.parse(init.body);const row=USERS.find(x=>x.username===a.p_username&&x.password===a.p_password);return {ok:true,status:200,json:async()=>row?{id:row.id,name:row.name,role:row.role}:null};}
   if(u.hostname==='www.dyfrent.app'){const b=JSON.parse(init.body);sent.push(b);
     // DYFRENT's own check (api/_enterprise_network.js brokerText / brokerSignature)
@@ -77,7 +78,7 @@ const relayFetch=async(url,init={})=>{const u=new URL(url);
   if(u.hostname==='midwest-aios-mcp.vercel.app'){whois.push({url:String(url),init});if(whoisDown)throw new Error('down');const t=JSON.parse(init.body).token;const w=WHOIS[t];return w?{status:200,json:async()=>({ok:true,...w})}:{status:401,json:async()=>({ok:false})};}
   return baseFetch(url,init);};
 const handler=B.enterpriseBroker(env,{fetch:relayFetch,now:()=>NOW});
-const call=async(body,{origin='https://midwestaios.com',cookie='',method='POST'}={})=>{const res={code:0,headers:{},body:null,setHeader(k,v){this.headers[k]=v},status(c){this.code=c;return this},json(b){this.body=b;return this}};await handler({method,headers:{origin,cookie},body},res);return res;};
+const call=async(body,{origin='https://midwestaios.com',cookie='',method='POST',authorization}={})=>{const res={code:0,headers:{},body:null,setHeader(k,v){this.headers[k]=v},status(c){this.code=c;return this},json(b){this.body=b;return this}};await handler({method,headers:{origin,cookie,...(authorization?{authorization}:{})},body},res);return res;};
 const cookieOf=(res)=>String(res.headers['Set-Cookie']||'').split(';')[0];
 
 let r=await call({op:'login',username:'maureen',password:'pw-maureen'});
@@ -89,6 +90,10 @@ r=await call({op:'login',username:'maureen',password:'wrong'});
 assert.equal(r.code,401,'a wrong password gets no session');assert.equal(r.headers['Set-Cookie'],undefined,'and no cookie');
 r=await call({op:'login',username:'dave',password:'pw-dave'});
 assert.deepEqual([r.body.ok,r.body.pilot,r.headers['Set-Cookie']],[false,false,undefined],'a real Midwest login that is not on the pilot list gets no Network session (nothing changes for them)');
+// Dec 23 2026: Face ID, Touch ID and Google sign-ins have no password to send, so the Midwest login itself says who it is.
+r=await call({op:'login'},{authorization:'Bearer login.of.maureen'});assert.deepEqual([r.body.ok,(await call({op:'status',user:'USR-001'},{cookie:cookieOf(r)})).body.session],[true,true],'the Midwest login opens the Network for its own person');
+r=await call({op:'login'},{authorization:'Bearer login.of.dave'});assert.deepEqual([r.body.pilot,r.headers['Set-Cookie']],[false,undefined],'and only for people on the list');
+for(const authorization of [undefined,'Bearer login.of.nobody']){r=await call({op:'login',username:'maureen',user:'USR-001'},{authorization});assert.deepEqual([r.code,r.headers['Set-Cookie']],[401,undefined],'naming someone is not being them');}
 r=await call({op:'status',user:'USR-001'},{cookie:maureen});
 assert.deepEqual([r.body.pilot,r.body.session],[true,true],'status: Maureen is a pilot login with a verified session');
 r=await call({op:'status',user:'USR-002'},{cookie:maureen});

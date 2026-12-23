@@ -8,6 +8,7 @@
 // Shown to the pilot logins the server names (ENTERPRISE_PILOT_USERS), or to every login when the server has
 // ENTERPRISE_OPEN_REQUESTS=on (DYFRENT issue 1488): a login J has not approved yet sees Ask to join instead of the frame.
 import React, { useState, useEffect, useRef } from "react";
+import { authFetch } from "./session.js";
 import WakeSetup from "./enterprise_wake.jsx";
 
 export const NETWORK_APP = "https://www.dyfrent.app";
@@ -20,19 +21,19 @@ export const NETWORK_PAGES = [
   { id: "netclaude", view: "wake", label: "My Claude", icon: "brain" },
 ];
 const API = "/api/enterprise-network";
-const post = async (body) => {
+const post = async (body, go = fetch) => {
   try {
-    const r = await fetch(API, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const r = await go(API, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     let d = {}; try { d = await r.json(); } catch (e) { d = {}; }
     return { status: r.status, body: d && typeof d === "object" ? d : {} };
   } catch (e) { return { status: 503, body: { ok: false, error: "No connection just now. Try again in a moment." } }; }
 };
 
-// After the normal Midwest sign-in succeeds: the same username and password also open a verified Network session on
-// Midwest's server, for pilot logins only. Never blocks or changes the sign-in itself.
+// After a Midwest sign-in of any kind (password, Face ID, Touch ID, Google): the login this tab holds also opens a verified
+// Network session on Midwest's server, for pilot logins only. Never blocks or changes the sign-in itself.
 let pendingSignIn = null;
-export function networkSignIn(username, password) {
-  pendingSignIn = post({ op: "login", username, password }).catch(() => null);
+export function networkSignIn() {
+  pendingSignIn = post({ op: "login" }, authFetch).catch(() => null);
   return pendingSignIn;
 }
 export function networkSignOut() {
@@ -46,7 +47,11 @@ export function useNetworkPilot(currentUser) {
   useEffect(() => {
     if (!id) { setSt({ pilot: false, session: false, checked: true }); return undefined; }
     let live = true;
-    Promise.resolve(pendingSignIn).then(() => post({ op: "status", user: id })).then(r => { if (live) setSt({ pilot: r.body.pilot === true, session: r.body.session === true, checked: true }); });
+    Promise.resolve(pendingSignIn).then(() => post({ op: "status", user: id })).then(async r => {
+      if (r.body.pilot !== true || r.body.session === true) return r;
+      const again = await post({ op: "login" }, authFetch);   // the 12 hour Network session ended, the Midwest one did not
+      return again.body.ok === true ? { ...r, body: { ...r.body, session: true } } : r;
+    }).then(r => { if (live) setSt({ pilot: r.body.pilot === true, session: r.body.session === true, checked: true }); });
     return () => { live = false; };
   }, [id]);
   return [st, setSt];

@@ -8,6 +8,7 @@
 // actually written, so a high ceiling costs nothing on a short answer.
 // Everyday turns still run on a smaller working budget and only escalate to
 // the full ceiling when a turn actually runs out of room.
+import { requireStaff } from './_staff.js';
 const MODEL_OUTPUT_CAP = { 'claude-sonnet-5': 128000, 'claude-haiku-4-5': 64000 };
 const DEFAULT_OUTPUT_CAP = 16384;
 // A NON-streaming request whose max_tokens implies a possibly-10-minute
@@ -22,11 +23,9 @@ const outputCapFor = (model, streaming) => {
 };
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' });
+  if (!(await requireStaff(req, res))) return;   // signed-in Midwest people only
 
   const keys = [process.env.ANTHROPIC_API_KEY, process.env.ANTHROPIC_API_KEY_2, process.env.ANTHROPIC_API_KEY_3, process.env.ANTHROPIC_API_KEY_4].filter(Boolean);
   if (keys.length === 0) return res.status(500).json({ error: { message: 'No ANTHROPIC_API_KEY set in Vercel environment variables' } });
