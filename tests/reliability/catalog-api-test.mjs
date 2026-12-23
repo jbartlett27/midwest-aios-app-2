@@ -34,7 +34,7 @@ const enc = (s) => new TextEncoder().encode(s);
 function stream(chunks) { let i = 0; return new ReadableStream({pull(c) { if (i < chunks.length) c.enqueue(chunks[i++]); else c.close(); }}); }
 const resp = (status, headers, chunks) => ({status, ok: status >= 200 && status < 300, headers: {get: (k) => headers[k.toLowerCase()] ?? null}, body: chunks instanceof ReadableStream ? chunks : stream(chunks || []), json: async () => JSON.parse(new TextDecoder().decode(Buffer.concat((chunks || []).map((c) => Buffer.from(c)))))});
 function mkRes() { return {statusCode: 0, body: null, setHeader() {}, status(c) { this.statusCode = c; return this; }, json(j) { this.body = j; return this; }, end() { return this; }}; }
-const call = async (M, body) => { const res = mkRes(); await M.default({method: 'POST', body}, res); return res; };
+const call = async (M, body) => { const res = mkRes(); await M.default({method: 'POST', body, headers: {authorization: 'Bearer a.b.c'}}, res); return res; };
 const MB = 1000 * 1000;
 // generated as it is read, so a 600 MB test file never sits in memory
 function bigPdf(total) { let left = total; let first = true; return new ReadableStream({pull(c) { if (left <= 0) return c.close(); const n = Math.min(MB * 3, left); const b = new Uint8Array(n).fill(65); if (first) { b.set(enc('%PDF-1.7\n')); first = false; } left -= n; c.enqueue(b); }}); }
@@ -47,6 +47,7 @@ async function suite(M, label) {
   let ai = null;
   globalThis.fetch = async (url, opts = {}) => {
     const u = String(url);
+    if (u.endsWith('/rest/v1/rpc/mw_me')) return {ok: true, status: 200, json: async () => ({role: 'office', id: 'USR-003'})};
     if (u.startsWith('https://kogjthgceejpzxnekprr.supabase.co/storage/v1/object/vendor-invoices/')) { puts.push({path: u.split('/vendor-invoices/')[1], size: opts.body.length, upsert: opts.headers['x-upsert']}); return {ok: true, status: 200}; }
     if (u === 'https://api.anthropic.com/v1/messages') { ai = JSON.parse(opts.body); return {ok: true, status: 200, json: async () => ({content: [{type: 'text', text: 'Here you go: {"items":[{"page":3,"name":"Hyve Rocker","code":""}]} done'}]})}; }
     const f = site[u];

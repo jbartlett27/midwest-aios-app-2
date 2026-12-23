@@ -7,7 +7,7 @@
 //
 // ops (POST JSON, same origin only):
 //   status  { user }              is this Midwest login on the pilot list, and does it have a verified session here
-//   login   { username, password } checks the same username and password as the Midwest sign-in, and sets an HttpOnly
+//   login   { } or { username, password }  the Midwest login this browser already holds (Authorization), or checks the same username and password as the Midwest sign-in, and sets an HttpOnly
 //                                 signed session cookie (12 hours). Only pilot logins get one; for everyone else
 //                                 nothing changes.
 //   logout                        clears the session cookie
@@ -34,6 +34,7 @@
 // and DYFRENT decides who is approved), ENTERPRISE_APP_ORIGIN (https://midwestaios.com,https://www.midwestaios.com), ENTERPRISE_NETWORK_ENDPOINT
 // (https://www.dyfrent.app/api/mcp?s=enterprise), and for the connector relay ENTERPRISE_CONNECTOR_ORIGIN
 // (https://midwest-aios-mcp.vercel.app; no secret).
+import { staffOf, bearerOf } from './_staff.js';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 
 const SB = 'https://kogjthgceejpzxnekprr.supabase.co/rest/v1';
@@ -155,6 +156,15 @@ export function enterpriseBroker(env, deps = {}) {
       return say(200, { ok: true, pilot: mayUse(env, who), session: !!(s && s.id === who && mayUse(env, s.id)) });
     }
     if (op === 'logout') { res.setHeader('Set-Cookie', cookie('', 0)); return say(200, { ok: true }); }
+    if (op === 'login' && !b.password) {
+      // The person is already signed in to Midwest (password, Face ID, Touch ID or Google): their one hour login says who.
+      const { person, down } = await staffOf(req, fetcher);
+      if (down) return say(503, { ok: false, error: 'The sign-in check could not finish. Try again.' });
+      if (!person || typeof person.id !== 'string') return say(401, { ok: false, error: 'Sign in to Midwest again.' });
+      if (!mayUse(env, person.id)) return say(200, { ok: false, pilot: false });
+      res.setHeader('Set-Cookie', cookie(sealSession(env, person, now), SESSION_MS / 1000));
+      return say(200, { ok: true, pilot: true });
+    }
     if (op === 'login') {
       const username = String(b.username || '').trim().toLowerCase(), password = String(b.password || '');
       if (!username || !password || username.length > 80 || password.length > 200) return say(400, { ok: false, error: 'Enter your username and password.' });
@@ -162,7 +172,7 @@ export function enterpriseBroker(env, deps = {}) {
       // is not readable with the public key (supabase/migrations/20261126040100_lock_user_passwords.sql).
       let u = null;
       try {
-        const r = await fetcher(SB + '/rpc/mw_check_login', { method: 'POST', headers: { apikey: ANON, Authorization: 'Bearer ' + ANON, 'Content-Type': 'application/json' },
+        const r = await fetcher(SB + '/rpc/mw_check_login', { method: 'POST', headers: { apikey: ANON, Authorization: 'Bearer ' + (bearerOf(req) || ANON), 'Content-Type': 'application/json' },
           body: JSON.stringify({ p_username: username, p_password: password }), signal: AbortSignal.timeout(8000) });
         u = r.ok ? await r.json() : null;
       } catch (e) { return say(503, { ok: false, error: 'The sign-in check could not finish. Try again.' }); }

@@ -3,6 +3,7 @@ import { poBillAmount } from './poBill.js';
 import { readDocumentStatuses } from './documentStatuses.js';
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
+import { authFetch } from './session.js';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 import { AnimNum, AnimatedNumber, BANK_LIABILITY_CATEGORIES, BANK_REVIEW_QUEUE_ID, BANK_RULES_ID, BANK_RULE_DEFAULTS, BANK_STALE_BUNDLE_MSG, Badge, Bar, Btn, Card, Header, I, applyBankRules, bankCategoryType, bankCheckNumber, bankChecksMatch, bankSyncBundleIsCurrent, bankTxnAcctKey, bankTxnFingerprint, commissionEarned, fmt, inputStyle, parseBankRules, parseLocalDate, planPlaidImport, shipKey, statusColor } from "./App.jsx";
@@ -1200,7 +1201,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
           }else{
             const b64=await new Promise((resolve,reject)=>{const rd=new FileReader();rd.onload=()=>resolve(String(rd.result).split(',')[1]);rd.onerror=reject;rd.readAsDataURL(file)});
             const mediaType=(file.type==='application/pdf'||fname.endsWith('.pdf'))?'application/pdf':(file.type||'image/png');
-            const r=await fetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:b64,media_type:mediaType,scan_type:'bank_statement'})});
+            const r=await authFetch('/api/ai-scan',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({image_data:b64,media_type:mediaType,scan_type:'bank_statement'})});
             const resp=await r.json().catch(()=>null);
             if(!r.ok||!resp||resp.error){notify('Statement scan failed'+(resp&&resp.error?': '+(resp.error.message||JSON.stringify(resp.error)):'')+'. Try a CSV export from the bank instead.','error');setStmtUploading(false);return}
             const text=(resp.content||[])[0]?.text||'';
@@ -1238,7 +1239,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       const handlePlaidConnect=async()=>{
         setPlaidLoading(true);
         try{
-          const r=await fetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create_link_token'})}).catch(()=>null);
+          const r=await authFetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create_link_token'})}).catch(()=>null);
           if(!r){notify('Cannot reach /api/plaid-link. Make sure plaid-link.js is in the api/ folder on GitHub and Vercel has redeployed.','error');setPlaidLoading(false);return}
           if(r.status===404){notify('API route not found. Push plaid-link.js to the api/ folder in GitHub and redeploy Vercel.','error');setPlaidLoading(false);return}
           const text=await r.text();let data;try{data=JSON.parse(text)}catch{notify('API returned invalid response. Go to Vercel > Deployments and click Redeploy.','error');setPlaidLoading(false);return}
@@ -1259,7 +1260,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
             token:data.link_token,
             onSuccess:async(publicToken,metadata)=>{
               try{
-                const ex=await fetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'exchange_token',public_token:publicToken})});
+                const ex=await authFetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'exchange_token',public_token:publicToken})});
                 const exData=await ex.json();
                 if(exData.access_token){
                   localStorage.setItem('mw_plaid_access_token',exData.access_token);
@@ -1299,7 +1300,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
         if(!plaidAccessToken){notify('No bank connected to update. Use Connect Bank (Plaid).','error');return}
         setPlaidLoading(true);
         try{
-          const r=await fetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create_link_token',access_token:plaidAccessToken})}).catch(()=>null);
+          const r=await authFetch('/api/plaid-link',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({action:'create_link_token',access_token:plaidAccessToken})}).catch(()=>null);
           if(!r){notify('Cannot reach /api/plaid-link. Make sure plaid-link.js is in the api/ folder on GitHub and Vercel has redeployed.','error');setPlaidLoading(false);return}
           if(r.status===404){notify('API route not found. Push plaid-link.js to the api/ folder in GitHub and redeploy Vercel.','error');setPlaidLoading(false);return}
           const text=await r.text();let data;try{data=JSON.parse(text)}catch{notify('API returned invalid response. Go to Vercel > Deployments and click Redeploy.','error');setPlaidLoading(false);return}
@@ -1398,7 +1399,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
           }catch{}
         }
         try{
-          const r=await fetch('/api/plaid-transactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_token:plaidAccessToken,start_date:startDate,end_date:endDate})});
+          const r=await authFetch('/api/plaid-transactions',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({access_token:plaidAccessToken,start_date:startDate,end_date:endDate})});
           const data=await r.json();
           if(!r.ok||data.error_code||data.error){
             const errMsg=data.error_message||data.error?.message||data.error||'Sync failed';

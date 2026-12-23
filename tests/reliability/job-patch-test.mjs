@@ -1,7 +1,9 @@
+import {signedIn} from './signed-in.mjs';
 import {build} from 'esbuild';import fs from 'node:fs';import {createRequire} from 'node:module';import assert from 'node:assert/strict';import {parse} from '@babel/parser';
 const mutant=process.argv.includes('--mutant');
 await build({entryPoints:['../../src/supabase.js'],bundle:true,platform:'node',format:'cjs',outfile:'db.cjs',plugins:mutant?[{name:'mutant',setup(b){b.onLoad({filter:/supabase.js$/},async a=>({contents:fs.readFileSync(a.path,'utf8').replace("Object.prototype.hasOwnProperty.call(patch,key)&&patch[key]!==undefined",'true'),loader:'js'}))}}]:[]});
 const {db}=createRequire(import.meta.url)('./db.cjs');let server={id:'JOB-1',name:'Lisa changed this in another tab',notes:'old',terms:'Net 15',doc_statuses:'{"keep":true}'};let calls=[];
+signedIn();
 globalThis.fetch=async(url,opts)=>{calls.push({url,opts});assert.equal(opts.method,'PATCH','existing jobs are never upserted');const body=JSON.parse(opts.body);server={...server,...body};return {ok:true,json:async()=>[server]}};
 assert.equal((await db.patchJob('JOB-1',{notes:'new note'})).ok,true);
 assert.equal(server.name,'Lisa changed this in another tab','unrelated remote edit survives');assert.equal(server.terms,'Net 15');assert.equal(server.doc_statuses,'{"keep":true}');assert.deepEqual(JSON.parse(calls[0].opts.body),{notes:'new note'});

@@ -9,12 +9,11 @@
 // action "products": names the products on catalogue pages that print no model code (lookbooks). The
 // browser checks every name against the page text before it keeps it, so nothing unprinted gets in.
 //
-// Pure fetch, no packages, the same storage access the browser already has.
+// Pure fetch, no packages, saved with the signed-in person's own access.
+import { requireStaff, bearerOf, dbHeaders } from './_staff.js';
 import dns from 'node:dns';
 import net from 'node:net';
 
-// Same public anon key the browser and api/task-reminders.js use.
-const ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtvZ2p0aGdjZWVqcHp4bmVrcHJyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzMyODgyODUsImV4cCI6MjA4ODg2NDI4NX0.W0bhVfPNjCPYKzs6KpIeYaXk5epKRbLmDzgSN8NEjHo';
 const STORAGE = 'https://kogjthgceejpzxnekprr.supabase.co/storage/v1/object/';
 const BUCKET = 'vendor-invoices';
 const PART_BYTES = 40 * 1000 * 1000;
@@ -104,12 +103,12 @@ export function pdfLinksInHtml(html, base) {
   return out;
 }
 
-async function put(path, body) {
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || ANON_KEY;
+// Saved as the signed-in person who asked, so storage keeps its own rules.
+async function put(key, path, body) {
   let last = '';
   for (let i = 0; i < 3; i++) {
     try {
-      const r = await fetch(STORAGE + BUCKET + '/' + path, { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + key, 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body });
+      const r = await fetch(STORAGE + BUCKET + '/' + path, { method: 'POST', headers: { ...dbHeaders(key), 'x-upsert': 'true', 'Content-Type': 'application/octet-stream' }, body });
       if (r.ok) return STORAGE + 'public/' + BUCKET + '/' + path;
       last = 'HTTP ' + r.status;
     } catch (e) { last = (e && e.message) || 'network'; }
@@ -154,7 +153,7 @@ async function fetchCatalog(req, res) {
     let buf = [];
     let bufLen = 0;
     let total = 0;
-    const flush = async () => { if (!bufLen) return; urls.push(await put(base + 'part-' + (urls.length + 1) + '.bin', Buffer.concat(buf, bufLen))); buf = []; bufLen = 0; };
+    const flush = async () => { if (!bufLen) return; urls.push(await put(bearerOf(req), base + 'part-' + (urls.length + 1) + '.bin', Buffer.concat(buf, bufLen))); buf = []; bufLen = 0; };
     while (!first.done) {
       const v = Buffer.from(first.value);
       total += v.length;
@@ -181,7 +180,7 @@ async function clearIncoming(req, res) {
   if (!okVendor(vendorId) || !okToken(token)) return fail(res, 400, 'Nothing to clear.');
   const n = Math.min(20, Math.max(0, Number(count) || 0));
   let cleared = 0;
-  for (let i = 1; i <= n; i++) { try { await put('catalogs/' + vendorId + '/_incoming/' + token + '/part-' + i + '.bin', Buffer.alloc(0)); cleared++; } catch {} }
+  for (let i = 1; i <= n; i++) { try { await put(bearerOf(req), 'catalogs/' + vendorId + '/_incoming/' + token + '/part-' + i + '.bin', Buffer.alloc(0)); cleared++; } catch {} }
   return res.status(200).json({ cleared });
 }
 
@@ -217,11 +216,9 @@ async function productNames(req, res) {
 }
 
 export default async function handler(req, res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
   if (req.method === 'OPTIONS') return res.status(200).end();
   if (req.method !== 'POST') return fail(res, 405, 'Method not allowed');
+  if (!(await requireStaff(req, res))) return;   // signed-in Midwest people only
   const action = req.body && req.body.action;
   if (action === 'fetch') return fetchCatalog(req, res);
   if (action === 'clear') return clearIncoming(req, res);

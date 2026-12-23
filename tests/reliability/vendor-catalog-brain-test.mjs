@@ -1,3 +1,4 @@
+import {signedIn} from './signed-in.mjs';
 import {build} from 'esbuild';
 import {JSDOM} from 'jsdom';
 import {createRequire} from 'node:module';
@@ -89,6 +90,7 @@ await build({entryPoints: [src + '/App2.jsx'], bundle: true, format: 'cjs', plat
 
 const dom = new JSDOM('<div id="root"></div>', {url: 'http://localhost/'});
 Object.assign(globalThis, {FileReader: dom.window.FileReader, window: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, localStorage: dom.window.localStorage, sessionStorage: dom.window.sessionStorage, IS_REACT_ACT_ENVIRONMENT: true, requestAnimationFrame: (f) => setTimeout(() => f(performance.now() + 1000), 0), cancelAnimationFrame: clearTimeout});
+signedIn();
 window.matchMedia = () => ({matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}});
 globalThis.matchMedia = window.matchMedia;
 Object.defineProperty(globalThis, 'navigator', {value: window.navigator, configurable: true});
