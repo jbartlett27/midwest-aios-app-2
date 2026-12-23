@@ -198,10 +198,12 @@ function DatabaseSeal() {
     return () => { on = false; }; }, []);
   if (!s) return null;
   const mins = Math.max(0, Math.round((Date.now() - new Date(s.at).getTime()) / 60000)), late = mins > 45, good = s.ok && !late;
+  const ago = (t) => { const m = Math.max(0, Math.round((Date.now() - new Date(t).getTime()) / 60000)); return m < 1 ? 'just now' : m < 120 ? m + ' min ago' : Math.round(m / 60) + ' hours ago'; };
+  const signed = s.signed && s.signed.at ? ' Signed with the DYFRENT key ' + ago(s.signed.at) + '.' : '';
   return <section aria-label="Database seal" style={{ marginTop: 20, paddingTop: 16, borderTop: '1px solid rgba(255,255,255,0.07)' }}>
     <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 14, fontWeight: 600 }}><span>Database seal</span><span style={{ color: good ? TEAL : '#f87171' }}>{late ? 'Check is late' : s.ok ? 'All whole' : 'Needs a look'}</span></div>
     <div aria-hidden="true" style={{ display: 'flex', gap: 4, margin: '12px 0' }}>{s.strands.map((x, i) => <span key={i} style={{ flex: 1, height: 4, borderRadius: 2, background: x.whole ? TEAL : '#f87171' }} />)}</div>
-    <div style={{ fontSize: 12, lineHeight: 1.6, color: '#8a8a8a' }}>{Number(s.records || 0).toLocaleString()} records on five strands, last checked {mins < 1 ? 'just now' : mins + ' min ago'}. {s.keys} of {s.people} sign-ins remembered.{s.ok ? '' : ' Something was changed outside the app' + (s.trouble.length ? ' in ' + s.trouble.join(', ') : '') + '. Tell J.'}</div>
+    <div style={{ fontSize: 12, lineHeight: 1.6, color: '#8a8a8a' }}>{Number(s.records || 0).toLocaleString()} records on five strands, last checked {ago(s.at)}. {s.keys} of {s.people} sign-ins remembered.{signed}{s.ok ? '' : ' Something was changed outside the app' + (s.trouble.length ? ' in ' + s.trouble.join(', ') : '') + '. Tell J.'}</div>
   </section>;
 }
 

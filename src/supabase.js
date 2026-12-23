@@ -1,6 +1,7 @@
 import { persistCatalog } from './catalogLifecycle.js';
 import { isBusinessDate } from './businessDate.js';
 // fetch in this file is the signed-in person's own (it carries their login), never the browser's plain one.
+import { homeOf, PRIVATE_BUCKET, savedUrl, uploadUrl } from './staffFiles.js';
 import { ANON as KEY, authFetch as fetch, authCall, openSession, sessionToken, freshLogin, onLogin } from './session.js';
 // Supabase Client -- Pure fetch(), zero npm packages. Every call goes as the signed-in person (src/session.js).
 
@@ -583,13 +584,15 @@ export const db = {
   // Storage -- vendor invoice uploads
   async uploadFile(bucket, path, file) {
     try {
-      const storageUrl = 'https://' + SUPABASE_PROJECT + '.supabase.co/storage/v1/object/' + bucket + '/' + path;
+      const locked = homeOf(bucket, path) === PRIVATE_BUCKET;   // invoices, receipts and the Files tab: src/staffFiles.js
+      const storageUrl = locked ? uploadUrl(path) : 'https://' + SUPABASE_PROJECT + '.supabase.co/storage/v1/object/' + bucket + '/' + path;
       const r = await fetch(storageUrl, {
         method: 'POST',
         headers: { 'Content-Type': file.type || 'application/octet-stream', 'x-upsert': 'true' },
         body: file
       });
       if (!r.ok) { const err = await r.text(); console.error('Upload error:', err); return null; }
+      if (locked) return savedUrl(path);
       const publicUrl = 'https://' + SUPABASE_PROJECT + '.supabase.co/storage/v1/object/public/' + bucket + '/' + path;
       return publicUrl;
     } catch (e) { console.error('Upload failed:', e); return null; }
