@@ -2,12 +2,13 @@ import { invoiceCheckoutPayload, matchingInvoicePaymentLink } from './invoicePay
 import { resolveInvoiceDates, invoiceTermsDays } from './invoiceDates.js';
 import { isBusinessDate, businessDayAfter } from './businessDate.js';
 import { poBillAmount } from './poBill.js';
+import { asAccountsPayable, checksOnBills, matchedChecks } from './furnishingsCost.js';
 import { DOCUMENT_STATUSES_ID, documentStatusChanges, parseDocumentStatuses, readDocumentStatuses } from './documentStatuses.js';
 import DateInput from './DateInput.jsx';
 import { NETWORK_PAGES, NetworkPage, NetworkBell, useNetworkPilot, networkSignIn, networkSignOut } from './enterprise.jsx';
 import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewAs, saveViewAs } from './viewAs.jsx';
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
 import { PasskeyButton, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
@@ -1939,6 +1940,38 @@ function MidwestAIOSInner() {
   const customSopsRef = useRef(customSops);
   customSopsRef.current = customSops;
 
+  // (Dec 2026) A check whose number and amount are recorded on vendor bills pays for a cost the P&L
+  // already counts from the bills, so its bank row belongs in Accounts Payable. A match that appears
+  // while the app is open (a payment was just recorded, or the check just cleared) is moved at once.
+  // Checks that already matched when the app opened wait for the button on Financials >> Banking.
+  const vendorChecks = useMemo(() => {
+    if (!appReady || (userRole !== 'admin' && userRole !== 'office')) return { matches: [], differs: 0 };
+    const txns = customSops.filter(s => s && s.cat === 'ManualTxn').map(s => { try { return { ...JSON.parse(s.content), id: s.id }; } catch { return null; } }).filter(Boolean);
+    return matchedChecks(txns, checksOnBills({ jobs, lineItems, statuses: readDocumentStatuses(jobs, customSops), sops: customSops, shipKey }), bankCheckNumber);
+  }, [appReady, userRole, customSops, jobs, lineItems]);
+  const moveChecksToPayable = async (list) => {
+    const locks = await Promise.resolve().then(() => db.fetchPeriodLocks()).catch(() => null);
+    if (!Array.isArray(locks)) return { ok: false, moved: 0, locked: 0 };
+    const closed = new Set(locks.filter(l => l && l.status === 'closed').map(l => l.period));
+    const open = list.filter(m => !closed.has(String(m.txn.date || '').slice(0, 7)));
+    if (!open.length) return { ok: true, moved: 0, locked: list.length };
+    const recs = open.map(asAccountsPayable);
+    const saved = await Promise.resolve().then(() => db.saveSops(recs)).catch(() => null);
+    if (!saved || saved.ok === false) return { ok: false, moved: 0, locked: 0 };
+    const byId = new Map(recs.map(r => [r.id, r]));
+    setCustomSops(prev => (prev || []).map(s => (s && byId.has(s.id)) ? byId.get(s.id) : s));
+    return { ok: true, moved: recs.length, locked: list.length - open.length };
+  };
+  const knownCheckMatches = useRef(null);
+  useEffect(() => {
+    if (!appReady) { knownCheckMatches.current = null; return; }
+    const known = knownCheckMatches.current;
+    knownCheckMatches.current = new Set(vendorChecks.matches.map(m => m.txn.id));
+    if (!known || currentUser?.viewedBy) return;
+    const fresh = vendorChecks.matches.filter(m => !known.has(m.txn.id));
+    if (fresh.length) moveChecksToPayable(fresh).then(r => { if (r.moved) notify(r.moved + (r.moved === 1 ? ' check' : ' checks') + ' matched to vendor bills and moved to Accounts Payable'); });
+  }, [appReady, vendorChecks]);   // eslint-disable-line react-hooks/exhaustive-deps
+
   // App-scope Plaid auto-sync. This runs regardless of which page the user
   // is viewing, ensuring transactions stay current even if she never opens
   // the Banking tab. The FinancialsPage-scoped auto-sync still handles UI
@@ -2538,7 +2571,7 @@ function MidwestAIOSInner() {
     } else notify(r && (r.code === "master" || r.code === "signin") ? "Sign out and back in as master to use View as." : "Could not open that view. Try again.", "error");
   };
   const stopViewAs = () => { if (viewAsUser) db.viewAs(viewAsUser.id, "stop"); setViewAsUser(null); saveViewAs(null); setSelectedJob(null); setPage("dashboard"); window.scrollTo(0, 0); };
-  const ctx = {jobs:visibleJobs,allJobs:jobs,setJobs,confirmJobId,jobNum,currentUser,userRole,userRepId,logout,lineItems,setLineItems,reps,setReps,vendors,customers,setCustomers,setVendors,selectedJob,setSelectedJob,showNewJob,setShowNewJob,notify,getJobItems,getJobFinancials,getItemStatus,getJobPOStatus,getJobInvStatus,_commissionFor,_bankTxnHash,updateLineItem,addLineItem,deleteLineItem,updateJob,addJob,deleteJob,updateRep,addRep,deleteRep,addCustomer,updateCustomer,deleteCustomer,addVendor,updateVendor,deleteVendor,forceDeleteVendor,forceDeleteLineItem,forceDeleteCustomer,forceDeleteRep,db,lineItemShipTos,setLineItemShipTo,setPage:p=>{const _tp=_allowedPageIds.has(p)?p:(navItems[0]?.id||"dashboard");setPage(_tp);setMobileMenuOpen(false);window.scrollTo(0,0);const mc=document.querySelector('.main-content');if(mc)mc.scrollTop=0},viewCustomer:id=>{setPage("customer360");window._viewCustId=id;window.scrollTo(0,0)},jobReportDate,brainQuery,setBrainQuery,customSops,setCustomSops,addSop,deleteSop,changeVendorCatalog,savePlannerVendorPolicy,brainLoading,setBrainLoading,brainHistory,setBrainHistory,triggerPrint,dbStatus,confirm,globalSearch,setGlobalSearch,dateFilter,setDateFilter,pendingCommPreview,setPendingCommPreview,pendingBrainFile,setPendingBrainFile,pendingBrainEmail,setPendingBrainEmail,focusSopId,setFocusSopId};
+  const ctx = {vendorChecks,moveChecksToPayable,jobs:visibleJobs,allJobs:jobs,setJobs,confirmJobId,jobNum,currentUser,userRole,userRepId,logout,lineItems,setLineItems,reps,setReps,vendors,customers,setCustomers,setVendors,selectedJob,setSelectedJob,showNewJob,setShowNewJob,notify,getJobItems,getJobFinancials,getItemStatus,getJobPOStatus,getJobInvStatus,_commissionFor,_bankTxnHash,updateLineItem,addLineItem,deleteLineItem,updateJob,addJob,deleteJob,updateRep,addRep,deleteRep,addCustomer,updateCustomer,deleteCustomer,addVendor,updateVendor,deleteVendor,forceDeleteVendor,forceDeleteLineItem,forceDeleteCustomer,forceDeleteRep,db,lineItemShipTos,setLineItemShipTo,setPage:p=>{const _tp=_allowedPageIds.has(p)?p:(navItems[0]?.id||"dashboard");setPage(_tp);setMobileMenuOpen(false);window.scrollTo(0,0);const mc=document.querySelector('.main-content');if(mc)mc.scrollTop=0},viewCustomer:id=>{setPage("customer360");window._viewCustId=id;window.scrollTo(0,0)},jobReportDate,brainQuery,setBrainQuery,customSops,setCustomSops,addSop,deleteSop,changeVendorCatalog,savePlannerVendorPolicy,brainLoading,setBrainLoading,brainHistory,setBrainHistory,triggerPrint,dbStatus,confirm,globalSearch,setGlobalSearch,dateFilter,setDateFilter,pendingCommPreview,setPendingCommPreview,pendingBrainFile,setPendingBrainFile,pendingBrainEmail,setPendingBrainEmail,focusSopId,setFocusSopId};
 
 
   const loadingScreen = (
