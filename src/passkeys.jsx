@@ -1,13 +1,16 @@
 // FACE ID, TOUCH ID AND PASSKEYS >> the screens (J, Dec 23 2026; DYFRENT src/Passkeys.jsx is the model).
 //
 //   PasskeyButton   on the sign-in screen: sign in with Face ID or Touch ID, no username or password
+//   SecondStep      after the right password (or Google): the Face ID or Touch ID that has to follow once one is set up
 //   PasskeySetup    for each person until they have one: a card that pops up after signing in, and a "Finish setup" row at
 //                   the top of every page that opens and closes. Both are gone for good once a passkey is set up.
-//   PasskeyManager  the key button in the top bar: this person's passkeys, add another device, remove a lost one
+//   PasskeyManager  the key button in the top bar: this person's passkeys, add another device, remove a lost one, and the
+//                   switch "Always ask for Face ID or Touch ID", on for everyone who has set one up
+//   ResetPasskey    Users & Permissions: an admin gives a colleague who lost their device a way back in
 //   DatabaseSeal    under that list, for admins: is every record still as it was sealed, and is every key remembered
 //
 // The passkey is made and kept by the person's own device (iCloud Keychain, Google, Windows Hello). Midwest keeps a public
-// key only. The username and password keep working, so losing a phone never locks anyone out.
+// key only. Once one is set up, the password alone does not open the login; an admin's reset is the way back in.
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { SB, authCall, authFetch, openSession, sessionToken } from './session.js';
 
@@ -47,23 +50,25 @@ const packed = (c) => {
 const ids = (list) => (list || []).map((x) => ({ ...x, id: toBuf(x.id) }));
 const ask = async (o) => packed(await navigator.credentials.get({ publicKey: { ...o, challenge: toBuf(o.challenge), allowCredentials: ids(o.allowCredentials) } }));
 
-// { user } or { error } ('' when the person closed the prompt)
-export async function passkeySignIn() {
-  const b = await authCall('login_begin'); if (!b.ok) return { error: b.error };
-  let credential; try { credential = await ask(b.options); } catch (e) { return { error: whyNot(e), closed: true }; }
+// { user } or { error } ('' when the person closed the prompt). options: the ones a right password was answered with.
+export async function passkeySignIn(options, extra) {
+  let o = options; if (!o) { const b = await authCall('login_begin'); if (!b.ok) return { error: b.error }; o = b.options; }
+  let credential; try { credential = await ask(o); } catch (e) { return { error: whyNot(e), closed: true }; }
   const a = await authCall('login_finish', { credential });
-  return a.ok && a.user && a.token ? { user: openSession(a) } : { error: a.error || 'That did not finish. Try again.' };
+  return a.ok && a.user && a.token ? { user: openSession({ ...a, user: { ...a.user, ...extra } }) } : { error: a.error || 'That did not finish. Try again.', expired: a.code === 'expired' };
 }
-// { passkeys } done, { confirm: true } the password (or a passkey already here) is needed first, or { error }
+const signOf = (r) => ({ passkeys: r.passkeys, twoStep: r.twoStep });   // what the screens below hold
+// { sign } done, { confirm: true } the password (or a passkey already here) is needed first,
+// { passkey: true } only a passkey already here will do, or { error }
 export async function passkeyAdd({ password, proof } = {}) {
   const session = sessionToken();
   const b = await authCall('register_begin', { session, password, proof });
-  if (!b.ok) return b.code === 'confirm' || b.code === 'wrong' ? { confirm: true, error: b.code === 'wrong' ? 'That password did not match.' : '' } : { error: b.error };
+  if (!b.ok) return b.code === 'passkey' ? { passkey: true, error: b.error } : b.code === 'confirm' || b.code === 'wrong' ? { confirm: true, error: b.code === 'wrong' ? 'That password did not match.' : '' } : { error: b.error };
   const o = b.options; let c;
   try { c = await navigator.credentials.create({ publicKey: { ...o, challenge: toBuf(o.challenge), user: { ...o.user, id: toBuf(o.user.id) }, excludeCredentials: ids(o.excludeCredentials) } }); }
   catch (e) { return { error: whyNot(e) }; }
   const f = await authCall('register_finish', { session, credential: packed(c), method: bioWord(), label: deviceName() });
-  return f.ok ? { passkeys: f.passkeys } : { error: f.error };
+  return f.ok ? { sign: signOf(f) } : { error: f.error };
 }
 async function proveWithPasskey() {
   const b = await authCall('verify_begin', { session: sessionToken() }); if (!b.ok) return null;
@@ -95,15 +100,31 @@ export function PasskeyButton({ onUser, onError }) {
   </div>;
 }
 
+// The password was right. Nobody is signed in until the device answers too.
+export function SecondStep({ options, extra, auto, onUser, onCancel }) {
+  const [busy, setBusy] = useState(false), [err, setErr] = useState(''), [over, setOver] = useState(false), once = useRef(false); const word = bioWord(), can = passkeysHere();
+  const go = async () => { setBusy(true); setErr(''); const r = await passkeySignIn(options, extra); setBusy(false); if (r.user) onUser(r.user); else { setErr(r.expired ? 'That took too long. Start again.' : r.error); setOver(!!r.expired); } };
+  useEffect(() => { if (auto && can && !once.current) { once.current = true; go(); } }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+  return <div id="mw-second">
+    <div style={{ width: 60, height: 60, borderRadius: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(45,212,191,0.12)', color: TEAL, marginBottom: 16 }}><BioIcon s={32} /></div>
+    <div style={{ fontSize: 18, fontWeight: 700, color: '#f0f0f0' }}>Now confirm it is you</div>
+    <div style={{ fontSize: 14, lineHeight: 1.6, color: '#a3a3a3', margin: '6px 0 20px' }}>{can ? 'Your login also needs ' + named(word) + '. On a new computer, choose your phone when it asks and scan the code.' : 'Your login also needs Face ID or Touch ID, and this browser cannot ask for it. Open midwestaios.com on a device you set up.'}</div>
+    {can && !over && <button type="button" disabled={busy} onClick={go} style={{ ...BTN, width: '100%', minHeight: 52, opacity: busy ? 0.6 : 1 }}><BioIcon />{busy ? 'Waiting for your device...' : 'Continue with ' + named(word)}</button>}
+    <Alert>{err}</Alert>
+    <button type="button" onClick={onCancel} style={{ ...QUIET, width: '100%', marginTop: 10, border: 'none' }}>{over ? 'Start again' : 'Back'}</button>
+    <div style={{ fontSize: 12, lineHeight: 1.6, color: '#8a8a8a', marginTop: 12 }}>Lost your device? Ask a Midwest admin to open Users &amp; Permissions and reset your Face ID.</div>
+  </div>;
+}
+
 // The one step that makes a passkey, wherever it is shown. onDone gets the new list.
 function AddPasskey({ first, onDone, label }) {
   const [busy, setBusy] = useState(false), [err, setErr] = useState(''), [confirm, setConfirm] = useState(false), [pw, setPw] = useState('');
   const go = async (e) => {
     if (e) e.preventDefault(); if (busy) return; setBusy(true); setErr('');
     let r = await passkeyAdd(confirm ? { password: pw } : {});
-    if (r.confirm && !confirm && !first) { const proof = await proveWithPasskey(); if (proof) r = await passkeyAdd({ proof }); }
+    if ((r.confirm || r.passkey) && !confirm && !first) { const proof = await proveWithPasskey(); if (proof) r = await passkeyAdd({ proof }); }
     setBusy(false); setPw('');
-    if (r.passkeys) { setConfirm(false); onDone(r.passkeys); } else { if (r.confirm) setConfirm(true); setErr(r.error || ''); }
+    if (r.sign) { setConfirm(false); onDone(r.sign); } else { if (r.confirm) setConfirm(true); setErr(r.error || ''); }
   };
   return <form onSubmit={go} style={{ margin: 0 }}>
     {confirm && <div style={{ marginBottom: 12 }}><label htmlFor="mw-pk-pw" style={{ display: 'block', fontSize: 13, color: '#c4c4c4', marginBottom: 6 }}>Enter your Midwest password once, so we know it is you</label><input id="mw-pk-pw" type="password" autoFocus autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} style={INPUT} /></div>}
@@ -129,24 +150,25 @@ const Dialog = ({ title, onClose, children }) => {
     <div ref={box} role="dialog" aria-modal="true" aria-label={title} tabIndex={-1} style={{ width: '100%', maxWidth: 440, maxHeight: 'calc(100dvh - 32px)', overflowY: 'auto', boxSizing: 'border-box', background: '#111111', border: '1px solid rgba(45,212,191,0.35)', borderRadius: 22, padding: 26, outline: 'none', fontFamily: FONT, color: '#f0f0f0', boxShadow: '0 24px 80px rgba(0,0,0,0.6)' }}>{children}</div>
   </div>;
 };
-const WHY = ['Sign in with a look or a touch. No username, no password to type.', 'Your face or fingerprint never leaves your device. Midwest never sees it.', 'Your password still works, so a lost phone never locks you out.'];
+const WHY = ['Sign in with a look or a touch. No username, no password to type.', 'Your face or fingerprint never leaves your device. Midwest never sees it.', 'From then on a stolen password is not enough to get in. Lose the device? An admin can reset it for you.'];
 
 export function usePasskeys(user) {
-  const [list, setList] = useState(null); const id = user ? user.id : '';
-  const load = useCallback(async () => { const r = await authCall('status', { session: sessionToken() }); if (r.ok && Array.isArray(r.passkeys)) setList(r.passkeys); }, []);
-  useEffect(() => { setList(null); if (id) load(); }, [id, load]);
-  return [list, setList];
+  const [sign, setSign] = useState(null); const id = user ? user.id : '';
+  const load = useCallback(async () => { const r = await authCall('status', { session: sessionToken() }); if (r.ok && Array.isArray(r.passkeys)) setSign(signOf(r)); }, []);
+  useEffect(() => { setSign(null); if (id) load(); }, [id, load]);
+  return [sign, setSign];
 }
 
-export function PasskeySetup({ user, passkeys, setPasskeys }) {
+export function PasskeySetup({ user, passkeys: sign, setPasskeys }) {
+  const passkeys = sign && sign.passkeys;
   const laterKey = LATER_KEY + ':' + user.id;
   const [card, setCard] = useState(() => { try { return sessionStorage.getItem(laterKey) !== '1'; } catch (e) { return true; } });
   const [open, setOpen] = useState(false), [done, setDone] = useState(false);
   const word = bioWord();
   const later = () => { setCard(false); try { sessionStorage.setItem(laterKey, '1'); } catch (e) { } };
-  const finish = (list) => { setCard(false); setDone(true); setPasskeys(list); };
+  const finish = (s) => { setCard(false); setDone(true); setPasskeys(s); };
   useEffect(() => { if (!done) return undefined; const t = setTimeout(() => setDone(false), 6000); return () => clearTimeout(t); }, [done]);
-  if (done) return <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px', marginBottom: 16, borderRadius: 14, background: 'rgba(45,212,191,0.1)', border: '1px solid rgba(45,212,191,0.4)', color: '#f0f0f0', fontSize: 14, fontFamily: FONT }}><span style={{ color: TEAL, display: 'inline-flex' }}><BioIcon /></span>You are set. Next time, sign in with {named(word)}.</div>;
+  if (done) return <div role="status" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '14px 18px', marginBottom: 16, borderRadius: 14, background: 'rgba(45,212,191,0.1)', border: '1px solid rgba(45,212,191,0.4)', color: '#f0f0f0', fontSize: 14, fontFamily: FONT }}><span style={{ color: TEAL, display: 'inline-flex' }}><BioIcon /></span>You are set. From now on your login needs {named(word)}, even with the right password.</div>;
   if (!passkeysHere() || !Array.isArray(passkeys) || passkeys.length) return null;
   return <>
     {card && <Dialog title={'Set up ' + named(word)} onClose={later}>
@@ -184,28 +206,65 @@ function DatabaseSeal() {
 }
 
 const day = (s) => { try { return new Date(s).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }); } catch (e) { return ''; } };
-export function PasskeyManager({ passkeys, setPasskeys }) {
+export function PasskeyManager({ passkeys: sign, setPasskeys }) {
+  const passkeys = sign && sign.passkeys, two = !!sign && sign.twoStep === true;
   const [open, setOpen] = useState(false), [gone, setGone] = useState(''), [pw, setPw] = useState(''), [err, setErr] = useState(''), [busy, setBusy] = useState(false);
   if (!passkeysHere() || !Array.isArray(passkeys)) return null;
   const drop = async (e) => {
-    e.preventDefault(); setBusy(true); setErr('');
-    const r = await authCall('remove', { session: sessionToken(), id: gone, password: pw }); setBusy(false); setPw('');
-    if (r.ok) { setPasskeys(r.passkeys); setGone(''); } else setErr(r.code === 'wrong' ? 'That password did not match.' : r.error);
+    e.preventDefault(); if (busy) return; setBusy(true); setErr('');
+    const proof = two ? await proveWithPasskey() : undefined; if (proof === null) { setBusy(false); return; }
+    const r = await authCall('remove', { session: sessionToken(), id: gone, ...(two ? { proof } : { password: pw }) }); setBusy(false); setPw('');
+    if (r.ok) { setPasskeys(signOf(r)); setGone(''); } else setErr(r.code === 'wrong' ? 'That password did not match.' : r.error);
+  };
+  const flip = async () => {
+    if (busy) return; setBusy(true); setErr('');
+    const proof = two ? await proveWithPasskey() : undefined; if (proof === null) { setBusy(false); return; }
+    const r = await authCall('two_step', { session: sessionToken(), on: !two, proof }); setBusy(false);
+    if (r.ok) setPasskeys(signOf(r)); else setErr(r.error);
   };
   return <>
     <button type="button" aria-label="Your sign-in and passkeys" title="Your sign-in and passkeys" onClick={() => setOpen(true)} style={{ width: 32, height: 32, borderRadius: 8, border: '1px solid rgba(255,255,255,0.08)', background: 'transparent', color: passkeys.length ? TEAL : '#8a8a8a', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: 0 }}><BioIcon s={17} word="Passkey" /></button>
     {open && <Dialog title="Your sign-in" onClose={() => { setOpen(false); setGone(''); setErr(''); }}>
       <div style={{ fontSize: 20, fontWeight: 700 }}>Your sign-in</div>
-      <div style={{ fontSize: 13, lineHeight: 1.6, color: '#a3a3a3', margin: '6px 0 18px' }}>Each of these signs in to your Midwest login. Remove one if you lose the device. Your password keeps working.</div>
+      <div style={{ fontSize: 13, lineHeight: 1.6, color: '#a3a3a3', margin: '6px 0 18px' }}>Each of these signs in to your Midwest login. Remove one if you lose the device.</div>
+      {passkeys.length > 0 && typeof sign.twoStep === 'boolean' && <button type="button" role="switch" aria-checked={two} aria-label="Always ask for Face ID or Touch ID" disabled={busy} onClick={flip} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 14, padding: '14px 16px', marginBottom: 16, borderRadius: 14, background: two ? 'rgba(45,212,191,0.08)' : 'transparent', border: '1px solid ' + (two ? 'rgba(45,212,191,0.4)' : 'rgba(255,255,255,0.14)'), color: '#f0f0f0', fontFamily: FONT, textAlign: 'left', cursor: 'pointer', opacity: busy ? 0.6 : 1 }}>
+        <span style={{ flex: 1, minWidth: 0 }}><span style={{ display: 'block', fontSize: 14, fontWeight: 600 }}>Always ask for Face ID or Touch ID</span><span style={{ display: 'block', fontSize: 12, lineHeight: 1.5, color: '#a3a3a3', marginTop: 3 }}>{two ? 'On. The right password is not enough by itself.' : 'Off. Anyone with your password can sign in as you.'}</span></span>
+        <span aria-hidden="true" style={{ width: 44, height: 26, borderRadius: 13, flexShrink: 0, background: two ? TEAL : '#333', position: 'relative', transition: 'background 0.2s' }}><span style={{ position: 'absolute', top: 3, left: two ? 21 : 3, width: 20, height: 20, borderRadius: 10, background: two ? '#000' : '#a3a3a3', transition: 'left 0.2s' }} /></span>
+      </button>}
+      {!gone && <Alert>{err}</Alert>}
       {passkeys.map((p) => <div key={p.id} style={{ padding: '12px 0', borderTop: '1px solid rgba(255,255,255,0.07)' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}><span style={{ color: TEAL, display: 'inline-flex' }}><BioIcon word={p.method} /></span>
           <div style={{ flex: 1, minWidth: 0 }}><div style={{ fontSize: 14, fontWeight: 600, overflowWrap: 'anywhere' }}>{p.label} &gt;&gt; {p.method}</div><div style={{ fontSize: 12, color: '#8a8a8a' }}>Added {day(p.createdAt)}{p.lastUsedAt ? ', last used ' + day(p.lastUsedAt) : ''}</div></div>
           <button type="button" onClick={() => { setGone(gone === p.id ? '' : p.id); setErr(''); }} style={{ ...QUIET, minHeight: 36, fontSize: 13, padding: '0 12px' }}>{gone === p.id ? 'Keep' : 'Remove'}</button></div>
-        {gone === p.id && <form onSubmit={drop} style={{ marginTop: 12 }}><label htmlFor="mw-pk-rm" style={{ display: 'block', fontSize: 13, color: '#c4c4c4', marginBottom: 6 }}>Enter your Midwest password to remove it</label><input id="mw-pk-rm" type="password" autoFocus autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} style={INPUT} /><button type="submit" disabled={busy || !pw} style={{ ...QUIET, width: '100%', marginTop: 10, borderColor: 'rgba(248,113,113,0.5)', color: '#f87171', opacity: busy || !pw ? 0.6 : 1 }}>Remove this passkey</button><Alert>{err}</Alert></form>}
+        {gone === p.id && <form onSubmit={drop} style={{ marginTop: 12 }}>{two ? <div style={{ fontSize: 13, color: '#c4c4c4' }}>Your device asks for {named(bioWord())} first.{passkeys.length === 1 ? ' This is your only one: after it is gone, your password opens your login by itself.' : ''}</div> : <><label htmlFor="mw-pk-rm" style={{ display: 'block', fontSize: 13, color: '#c4c4c4', marginBottom: 6 }}>Enter your Midwest password to remove it</label><input id="mw-pk-rm" type="password" autoFocus autoComplete="current-password" value={pw} onChange={(e) => setPw(e.target.value)} style={INPUT} /></>}<button type="submit" disabled={busy || (!two && !pw)} style={{ ...QUIET, width: '100%', marginTop: 10, borderColor: 'rgba(248,113,113,0.5)', color: '#f87171', opacity: busy || (!two && !pw) ? 0.6 : 1 }}>Remove this passkey</button><Alert>{err}</Alert></form>}
       </div>)}
       <div style={{ marginTop: 18 }}><AddPasskey first={!passkeys.length} onDone={setPasskeys} label={passkeys.length ? 'Add this device' : ''} /></div>
       <DatabaseSeal />
       <button type="button" onClick={() => { setOpen(false); setGone(''); setErr(''); }} style={{ ...QUIET, width: '100%', marginTop: 10, border: 'none' }}>Close</button>
     </Dialog>}
   </>;
+}
+
+// Users & Permissions >> one person. The server checks that this is an admin, and asks for the admin's own passkey.
+export function ResetPasskey({ user, notify }) {
+  const [open, setOpen] = useState(false), [ask, setAsk] = useState(false), [pw, setPw] = useState(''), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const go = async (e) => {
+    e.preventDefault(); if (busy) return; setBusy(true); setErr('');
+    const send = (more) => authCall('reset', { session: sessionToken(), user: user.id, ...more });
+    let r = await send(ask ? { password: pw } : {}); setPw('');
+    if (r.code === 'passkey') { const proof = await proveWithPasskey(); if (!proof) { setBusy(false); return; } r = await send({ proof }); }
+    setBusy(false);
+    if (r.ok) { setOpen(false); setAsk(false); notify(r.removed ? user.name + ' can sign in with the password now, and set up Face ID or Touch ID again' : user.name + ' had no Face ID or Touch ID set up. Any open sign-ins were ended'); return; }
+    if (r.code === 'confirm') { setAsk(true); return; }
+    setErr(r.code === 'wrong' ? 'That password did not match.' : r.error);
+  };
+  return <div style={{ marginTop: 10, fontFamily: FONT }}>
+    <button type="button" aria-expanded={open} onClick={() => { setOpen(!open); setErr(''); }} style={{ padding: '4px 10px', borderRadius: 6, border: '1px solid #333', background: 'transparent', color: '#a3a3a3', fontSize: 11, cursor: 'pointer', fontFamily: 'inherit' }}>Reset Face ID or Touch ID</button>
+    {open && <form onSubmit={go} style={{ marginTop: 10, maxWidth: 440 }}>
+      <div style={{ fontSize: 13, lineHeight: 1.6, color: '#a3a3a3', marginBottom: 10 }}>For a lost or replaced device. {user.name} is signed out everywhere, signs in with the password alone once, and sets up the new device. Only do this when you know it is really them asking.</div>
+      {ask && <input type="password" aria-label="Your own Midwest password" placeholder="Your own Midwest password" autoComplete="current-password" autoFocus value={pw} onChange={(e) => setPw(e.target.value)} style={{ ...INPUT, marginBottom: 10 }} />}
+      <button type="submit" disabled={busy || (ask && !pw)} style={{ ...QUIET, minHeight: 40, fontSize: 13, borderColor: 'rgba(248,113,113,0.5)', color: '#f87171', opacity: busy || (ask && !pw) ? 0.6 : 1 }}>{busy ? 'Working...' : 'Reset for ' + user.name}</button>
+      <Alert>{err}</Alert>
+    </form>}
+  </div>;
 }
