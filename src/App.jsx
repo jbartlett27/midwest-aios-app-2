@@ -10,7 +10,7 @@ import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewA
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
-import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT, OTHER_PERSON } from "./session.js";
+import { authFetch, authCall, openSession, closeSession, forgetSession, savedUser, SIGNED_OUT, OTHER_PERSON } from "./session.js";
 import { DISTRIBUTIONS_CATEGORY, PAYROLL_CATEGORY, jobIsInvoiced } from "./balanceSheet.js";
 import { openStaffLinks } from "./staffFiles.js";
 openStaffLinks();
@@ -49,7 +49,7 @@ const DEFAULT_SOPS=[
 class ErrorBoundary extends React.Component {
   constructor(props){super(props);this.state={hasError:false,error:null}}
   static getDerivedStateFromError(error){return {hasError:true,error}}
-  render(){if(this.state.hasError)return <div style={{padding:40,background:"#000",color:"#f87171",fontFamily:"monospace",minHeight:"100vh"}}><h2 style={{color:"#f87171",marginBottom:12}}>App Error</h2><pre style={{whiteSpace:"pre-wrap",fontSize:12,color:"#fca5a5"}}>{this.state.error?.toString()}</pre><pre style={{whiteSpace:"pre-wrap",fontSize:11,color:"#737373",marginTop:12}}>{this.state.error?.stack}</pre><button onClick={()=>{sessionStorage.removeItem("mw_user");window.location.reload()}} style={{marginTop:20,padding:"10px 20px",background:"#2dd4bf",color:"#000",border:"none",borderRadius:8,cursor:"pointer"}}>Clear Session & Reload</button></div>;return this.props.children}
+  render(){if(this.state.hasError)return <div style={{padding:40,background:"#000",color:"#f87171",fontFamily:"monospace",minHeight:"100vh"}}><h2 style={{color:"#f87171",marginBottom:12}}>App Error</h2><pre style={{whiteSpace:"pre-wrap",fontSize:12,color:"#fca5a5"}}>{this.state.error?.toString()}</pre><pre style={{whiteSpace:"pre-wrap",fontSize:11,color:"#737373",marginTop:12}}>{this.state.error?.stack}</pre><button onClick={()=>{forgetSession();window.location.reload()}} style={{marginTop:20,padding:"10px 20px",background:"#2dd4bf",color:"#000",border:"none",borderRadius:8,cursor:"pointer"}}>Clear Session & Reload</button></div>;return this.props.children}
 }
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 
@@ -2254,16 +2254,25 @@ function MidwestAIOSInner() {
   // --- MUTATORS (update state + save to Supabase) ------------
   // One history save per job for a burst of line item changes (Dec 30 2026). Each change used to rewrite the job's whole
   // history at once, and marking a large job's items queued so many writes on one row that sign-in timed out behind them.
-  const trailTimers = useRef(new Map());
-  const _saveTrailSoon = (jobId) => {
-    clearTimeout(trailTimers.current.get(jobId));
-    trailTimers.current.set(jobId, setTimeout(() => {
-      trailTimers.current.delete(jobId);
-      setJobs(jp => { const j=jp.find(x=>x.id===jobId); if(j)db.patchJob(jobId,{auditTrail:j.auditTrail||[]}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')}); return jp; });
-    }, 400));
+  // The entries wait in their own list, so a job reloaded from the database in between cannot drop them.
+  const trailTimers = useRef(new Map()), trailLogs = useRef(new Map()), jobsNow = useRef(jobs);
+  jobsNow.current = jobs;
+  const _saveTrail = (jobId) => {
+    clearTimeout(trailTimers.current.get(jobId)); trailTimers.current.delete(jobId);
+    const logs=trailLogs.current.get(jobId)||[]; trailLogs.current.delete(jobId);
+    const withLogs=(j)=>{const have=new Set((j.auditTrail||[]).map(a=>JSON.stringify(a)));return [...logs.filter(l=>!have.has(JSON.stringify(l))),...(j.auditTrail||[])].slice(0,200)};
+    const job=jobsNow.current.find(j=>j.id===jobId); if(!job||!logs.length)return;
+    db.patchJob(jobId,{auditTrail:withLogs(job)}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')});
+    setJobs(jp=>jp.map(j=>j.id===jobId?{...j,auditTrail:withLogs(j)}:j));
   };
+  const _saveTrailSoon = (jobId, log) => {
+    trailLogs.current.set(jobId,[log,...(trailLogs.current.get(jobId)||[])]);
+    clearTimeout(trailTimers.current.get(jobId));
+    trailTimers.current.set(jobId, setTimeout(() => _saveTrail(jobId), 400));
+  };
+  useEffect(()=>{const now=()=>[...trailLogs.current.keys()].forEach(_saveTrail);window.addEventListener('pagehide',now);return()=>window.removeEventListener('pagehide',now)},[]);   // eslint-disable-line react-hooks/exhaustive-deps
   const updateLineItem = (id, u) => {
-    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);return {...j,auditTrail:trail}})});_saveTrailSoon(item.jobId)},0)}} return updated; });
+    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);return {...j,auditTrail:trail}})});_saveTrailSoon(item.jobId,log)},0)}} return updated; });
   };
   let _liSeq=0;
   const addLineItem = item => {

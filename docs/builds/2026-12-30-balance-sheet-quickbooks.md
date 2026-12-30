@@ -18,6 +18,6 @@
 - Each line item change rewrote its job's whole history, so a burst queued many writes on one row and slowed everything else. A burst now saves the history once.
 - Not proven: that bursts explain every sign-in timeout. If they return, look at the database's compute size.
 
-No data or schema was changed. Tests: `balance-sheet-test.mjs` (14 mutants), `shared-sign-in-test.mjs` (9 mutants). All test figures are made up.
+No data or schema was changed. Tests: `balance-sheet-test.mjs` (14 mutants), `shared-sign-in-test.mjs` (12 mutants). All test figures are made up.
 
 Known, not changed: on a phone, statement rows with a long label run wider than the screen.

@@ -70,9 +70,10 @@ const keyOf = (rawKey) => { const c = rawKey.indexOf(':'), kind = rawKey.slice(0
 export const bsBookKeys = (raw, key) => Object.keys(raw || {}).filter((k) => k === key || keyOf(k) === key);
 // The book balance on a line: the one saved under its own name, else the newest one under another spelling. A zero
 // under another spelling only blanked a duplicate line, so it says nothing about the merged one.
+// A Distributions balance once saved as a liability has the opposite sign, so it is not carried over.
 export function bsBook(raw, key, bookOf) {
   if (raw && raw[key]) return bookOf(key);
-  return bsBookKeys(raw, key).map((k) => bookOf(k)).filter((b) => b && b.amount).sort((a, b) => (Number(b.applies) - Number(a.applies)) || String(b.asOf).localeCompare(String(a.asOf)))[0] || null;
+  return bsBookKeys(raw, key).filter((k) => k.split(':')[0] === key.split(':')[0]).map((k) => bookOf(k)).filter((b) => b && b.amount).sort((a, b) => (Number(b.applies) - Number(a.applies)) || String(b.asOf).localeCompare(String(a.asOf)))[0] || null;
 }
 // The key for a line someone names by hand. "Accounts Payable" is the line that is already there, not a second one.
 export function bsKeyFor(kind, name) {

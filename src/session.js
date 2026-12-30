@@ -72,6 +72,8 @@ export function closeSession() {
   const session = sessionToken(); shown = null; login = null; renewing = null; store.set(USER_KEY, null); store.set(LOGIN_KEY, null);
   if (session) authCall('signout', { session });
 }
+// The crash screen's way out: drop the sign-in from this browser, whatever state the app is in.
+export function forgetSession() { shown = null; login = null; store.set(USER_KEY, null); store.set(LOGIN_KEY, null); try { sessionStorage.removeItem(USER_KEY); } catch (e) { } }
 export async function freshLogin(force) {
   const session = sessionToken(); if (!session) throw new Error('not signed in');
   // Another tab may have renewed it already.
