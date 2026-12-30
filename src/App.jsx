@@ -10,7 +10,7 @@ import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewA
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
-import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
+import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT, OTHER_PERSON } from "./session.js";
 import { DISTRIBUTIONS_CATEGORY, PAYROLL_CATEGORY, jobIsInvoiced } from "./balanceSheet.js";
 import { openStaffLinks } from "./staffFiles.js";
 openStaffLinks();
@@ -1696,6 +1696,8 @@ function MidwestAIOSInner() {
 
   // The session ended somewhere else (30 days passed, the password was changed, the person was removed): say so, once.
   useEffect(()=>{const out=()=>{logout();setLoginError("Your sign-in has ended. Sign in again.")};window.addEventListener(SIGNED_OUT,out);return()=>window.removeEventListener(SIGNED_OUT,out)},[]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // Another tab signed in, or signed in as someone else: open this tab again as that person, never half as each.
+  useEffect(()=>{const again=()=>window.location.reload();window.addEventListener(OTHER_PERSON,again);return()=>window.removeEventListener(OTHER_PERSON,again)},[]);
   const [passkeys, setPasskeys] = usePasskeys(signedInUser);
   const [page, setPage] = useState("dashboard");
   const [networkPilot, setNetworkPilot] = useNetworkPilot(signedInUser);   // DYFRENT Network tabs (issue 3): pilot logins only
@@ -2250,8 +2252,18 @@ function MidwestAIOSInner() {
 
 
   // --- MUTATORS (update state + save to Supabase) ------------
+  // One history save per job for a burst of line item changes (Dec 30 2026). Each change used to rewrite the job's whole
+  // history at once, and marking a large job's items queued so many writes on one row that sign-in timed out behind them.
+  const trailTimers = useRef(new Map());
+  const _saveTrailSoon = (jobId) => {
+    clearTimeout(trailTimers.current.get(jobId));
+    trailTimers.current.set(jobId, setTimeout(() => {
+      trailTimers.current.delete(jobId);
+      setJobs(jp => { const j=jp.find(x=>x.id===jobId); if(j)db.patchJob(jobId,{auditTrail:j.auditTrail||[]}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')}); return jp; });
+    }, 400));
+  };
   const updateLineItem = (id, u) => {
-    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);const nj={...j,auditTrail:trail};db.patchJob(jobId,{auditTrail:trail}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')});return nj})})},0)}} return updated; });
+    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);return {...j,auditTrail:trail}})});_saveTrailSoon(item.jobId)},0)}} return updated; });
   };
   let _liSeq=0;
   const addLineItem = item => {
