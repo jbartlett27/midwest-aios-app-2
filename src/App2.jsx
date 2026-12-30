@@ -6,6 +6,7 @@ import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGOR
 import { DOCUMENT_STATUSES_ID, documentStatusChanges, parseDocumentStatuses, readDocumentStatuses } from './documentStatuses.js';
 import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
 import { pnlLineName } from './pnlLabels.js';
+import { BS_SYSTEM, DISTRIBUTIONS_CATEGORY, bsAccountLines, bsBookKeys, bsIsMoneyMarket, bsKeyFor, bsKindOf, bsLabel } from './balanceSheet.js';
 import { buildFileIndex, latestVersions, isSpreadsheetFile, searchRecords, quickSearch, recordsToMarkdown, journalToMarkdown, journalFor, describeSheets, fmtUsd as fiUsd, fmtUs as fiUs, KIND_LABEL as FI_KIND } from './fileIndex.js';
 import { catalogRecords, catalogsForVendor, loadCatalog as vcLoad, searchCatalog as vcSearch, getProduct as vcProduct, getPage as vcPage, overviewMarkdown as vcOverview, profileMarkdown as vcProfile, rowsToMarkdown as vcRows, pageRef as vcPageRef, promptLine as vcPromptLine, pageMarkdown as vcPageCard, _resetCatalogCache as vcReset, pdfLinks as vcPdfLinks, pdfPageUrl as vcPdfPage, pageImageUrl as vcImg } from './vendorCatalog.js';
 import { groundingSources, groundingGaps, groundingNudge, groundingNotice } from './brainGrounding.js';
@@ -1834,7 +1835,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
   // deposits, which settle Accounts Receivable) and expense entries (never bank-feed or statement rows, transfers, owner moves, bill payments
   // or balance-sheet entries), vendor bill lines by bill date. Commissions
   // count where they are booked (CGS Commissions, payroll), never worked out again from rep rates.
-  const _BK_OFF_PL=new Set(['Transfer','Owner Draw','Owner Investment',ACCOUNTS_PAYABLE_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
+  const _BK_OFF_PL=new Set(['Transfer','Owner Draw','Owner Investment',DISTRIBUTIONS_CATEGORY,ACCOUNTS_PAYABLE_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
   const _bkOnPL=(t)=>!t.plaidId&&!t.billId&&t.source!=='statement'&&!_BK_OFF_PL.has(t.category)&&t.type!=='asset'&&t.type!=='liability'&&t.category!=='asset'&&t.category!=='liability';
   const _bkPL=(P)=>{
     const txns=_bkTxns();const v=_bkView(txns);
@@ -1858,21 +1859,16 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     return {pj,renamed,sales,deposits,depositTotal,furn,rev,exp,bill,manualRev,manualExp,billExp,totalRev,totalCost,gross:totalRev-totalCost,net:totalRev-totalCost,view:v.active?v.sel.map(id=>_bkAcctName(id,v.meta)).join(', '):'all accounts except the excluded ones'};
   };
   // QuickBooks book balances (Financials >> Balance Sheet): sops BS_BOOK_BALANCES,
-  // {lines:{key:{amount,asOf,memo,setAt,setBy}}}, key cash|ar|inventory|ap|commissions or
+  // {lines:{key:{amount,asOf,memo,setAt,setBy}}}, key cash|cash_mm|cash_hand|ar|inventory|ap|commissions or
   // '<asset|liability|equity>:<account>'. A line uses its book balance once the sheet's date is
   // on or after the book balance date. Accounts sum their entries through that date.
   const _BK_BOOK_ID='BS_BOOK_BALANCES';
-  const _BK_SYS={cash:'Cash & Cash Equivalents',ar:'Accounts Receivable',inventory:'Inventory (In Transit)',ap:'Accounts Payable',commissions:'Commissions Payable'};
   const _bkBookRaw=()=>{const d=_bkSopJson(_BK_BOOK_ID,null);const l=d&&typeof d==='object'?d.lines:null;return l&&typeof l==='object'&&!Array.isArray(l)?l:{}};
   const _bkBookOf=(raw,key,asOfD)=>{const x=raw[key];if(!x||typeof x!=='object')return null;const a=Number(x.amount);if(!isFinite(a)||!_bkIsDate(x.asOf))return null;return {amount:_bkMoney(a),asOf:x.asOf,memo:String(x.memo||''),applies:parseLocalDate(x.asOf)<=asOfD}};
-  const _bkKind=(t)=>t.type==='asset'||t.category==='asset'?'asset':t.type==='liability'||t.category==='liability'?'liability':t.type==='equity'?'equity':'';
-  const _BK_OTHER={asset:'Other Assets',liability:'Other Liabilities',equity:'Other Equity'};
   const _bkBSAccounts=(asOfD)=>{
     const txns=_bkTxns();const v=_bkView(txns);const raw=_bkBookRaw();
-    const ents=txns.filter(t=>{if(!_bkKind(t)||!_bkInView(t,v))return false;if(!t.date)return true;const d=parseLocalDate(t.date)||new Date(t.date);return !isNaN(d.getTime())&&d<=asOfD});
-    const out=[];
-    ['asset','liability','equity'].forEach(kind=>{const m={};ents.filter(t=>_bkKind(t)===kind).forEach(t=>{const c=String(t.category||'').trim();const n=!c||c===kind||c==='Uncategorized'?_BK_OTHER[kind]:c;if(!m[n])m[n]={sum:0,count:0};m[n].sum+=parseFloat(t.amount)||0;m[n].count++});Object.keys(raw).forEach(k=>{if(k.indexOf(kind+':')!==0)return;const n=k.slice(kind.length+1);const b=_bkBookOf(raw,k,asOfD);if(n&&b&&b.applies&&!m[n])m[n]={sum:0,count:0}});Object.keys(m).sort((a,b)=>a.localeCompare(b)).forEach(n=>{const key=kind+':'+n;const book=_bkBookOf(raw,key,asOfD);const computed=_bkMoney(m[n].sum);out.push({key,kind,name:n,count:m[n].count,computed,book,value:book&&book.applies?book.amount:computed})})});
-    return out;
+    const ents=txns.filter(t=>{if(!bsKindOf(t)||!_bkInView(t,v))return false;if(!t.date)return true;const d=parseLocalDate(t.date)||new Date(t.date);return !isNaN(d.getTime())&&d<=asOfD});
+    return bsAccountLines(ents,raw,(k)=>_bkBookOf(raw,k,asOfD)).map(l=>({...l,count:l.txns.length}));
   };
   // ==============================================================
   // UNDO (Oct 7 2026): the log of confirmed Brain changes and putting one back.
@@ -1940,7 +1936,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
   };
   // Effects outside the AIOS records that an undo cannot take back.
   const _BK_UNDO_NOTES={attach_file_to_bill:'the uploaded file stays in storage',create_payment_link:'a Stripe payment link already made stays live'};
-  const _bkLiveCash=()=>{const r=(customSops||[]).find(x=>x&&x.id==='BANK_BALANCES_GLOBAL');if(!r)return null;try{const d=JSON.parse(r.content||'{}');if(!Array.isArray(d.accounts)||d.accounts.length===0)return null;const meta=_bkMeta();return d.accounts.filter(a=>(a.type||'')==='depository'&&!(a.id&&meta[a.id]&&meta[a.id].excluded)).reduce((a2,a)=>a2+(Number(a.current)||0),0)}catch{return null}};
+  const _bkLiveCash=()=>{const r=(customSops||[]).find(x=>x&&x.id==='BANK_BALANCES_GLOBAL');if(!r)return null;try{const d=JSON.parse(r.content||'{}');if(!Array.isArray(d.accounts)||d.accounts.length===0)return null;const meta=_bkMeta();const own=d.accounts.filter(a=>(a.type||'')==='depository'&&!(a.id&&meta[a.id]&&meta[a.id].excluded));const total=(mm)=>own.filter(a=>bsIsMoneyMarket(a)===mm).reduce((a2,a)=>a2+(Number(a.current)||0),0);return {cash:Math.max(0,total(false)),cash_mm:total(true)}}catch{return null}};
 
 
   const brainTools=[
@@ -1956,7 +1952,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     {name:"balance_sheet_lines",description:"Balance Sheet lines as of a date, for tying out to QuickBooks: every asset, liability and equity account with the AIOS figure (its entries through that date), the QuickBooks book balance if one is set, and the figure the sheet uses; the book balances on cash, receivables, inventory, payables and commissions (with live bank cash); and net income for the year to that date. Admin only. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{as_of:{type:"string",description:"YYYY-MM-DD, default today"}}}},
     {name:"recent_actions",description:"List the changes the Brain made in its last 10 confirmed steps: when, by whom, what each step did, how many records it touched, whether it was undone, and its id. Use when the user asks what the Brain just did, or before undo_last_action when it is not clear which step they mean. Runs immediately and the result comes back to you.",input_schema:{type:"object",properties:{}}},
     {name:"undo_last_action",description:"Undo a confirmed Brain change: puts every record that step created, changed or deleted back the way it was (jobs and their line items, prices, transactions, bills, credits, book balances, tasks, notes, customers, vendors, document statuses). Use when the user says undo, take that back, revert, put it back, or says the Brain made a mistake (e.g. 'you combined two jobs together'). Without group_id it undoes the most recent change that has not been undone. Records changed since are left alone and named; nothing in a closed month is touched; an email already sent cannot be unsent. Needs Confirm.",input_schema:{type:"object",properties:{group_id:{type:"string",description:"The id from recent_actions, to undo an earlier step"}}}},
-    {name:"set_book_balances",description:"Set or clear QuickBooks book balances on Balance Sheet lines, several at once. A line is cash, accounts receivable, inventory, accounts payable, commissions payable, or an account by name with kind asset, liability or equity (a new name adds a QuickBooks line, e.g. Capital Stock, Retained Earnings). From its as-of date on, the line shows the QuickBooks figure and the AIOS figure stays underneath. Amounts may be negative. Use this, never deletions, when an account holds loan advances and payments instead of a balance. Admin only.",input_schema:{type:"object",properties:{lines:{type:"array",items:{type:"object",properties:{line:{type:"string",description:"cash, accounts receivable, inventory, accounts payable, commissions payable, or the account name"},kind:{type:"string",enum:["asset","liability","equity"],description:"For account lines"},amount:{type:"number"},as_of:{type:"string",description:"YYYY-MM-DD"},memo:{type:"string"},clear:{type:"boolean",description:"true removes the book balance"}},required:["line"]}}},required:["lines"]}},
+    {name:"set_book_balances",description:"Set or clear QuickBooks book balances on Balance Sheet lines, several at once. A line is checking (the live bank account), money market, cash on hand, accounts receivable, inventory, accounts payable, or an account by name with kind asset, liability or equity (a new name adds a QuickBooks line, e.g. Capital Stock, Retained Earnings). From its as-of date on, the line shows the QuickBooks figure and the AIOS figure stays underneath. Amounts may be negative. Use this, never deletions, when an account holds loan advances and payments instead of a balance. Admin only.",input_schema:{type:"object",properties:{lines:{type:"array",items:{type:"object",properties:{line:{type:"string",description:"checking, money market, cash on hand, accounts receivable, inventory, accounts payable, or the account name"},kind:{type:"string",enum:["asset","liability","equity"],description:"For account lines"},amount:{type:"number"},as_of:{type:"string",description:"YYYY-MM-DD"},memo:{type:"string"},clear:{type:"boolean",description:"true removes the book balance"}},required:["line"]}}},required:["lines"]}},
     {name:"update_job",description:"Update a job's phase, payment status, notes, due date, or other fields.",input_schema:{type:"object",properties:{job_id:{type:"string",description:"Job ID or name keywords"},updates:{type:"object",properties:{phase:{type:"string"},paymentStatus:{type:"string"},notes:{type:"string"},dueDate:{type:"string"},paymentTerms:{type:"string"},shipTo:{type:"string"},poNumber:{type:"string"}}}},required:["job_id","updates"]}},
     {name:"create_job",description:"Create a new job record.",input_schema:{type:"object",properties:{name:{type:"string"},customer_name:{type:"string",description:"Customer name to link"},sales_rep_name:{type:"string",description:"Rep name to link"},phase:{type:"string"},notes:{type:"string"}},required:["name"]}},
     {name:"update_line_item",description:"Update a line item by ID or by job + description match. Can update price, cost, qty, description, color, model number, received qty, and more. Use when user says 'change the price on the desks to $300' or 'update the chair qty to 25'. A worksheet tag (S4, C12, L13) often covers several rows, one per ship-to: to change a tag, pass job_id and tag and EVERY row with that tag is updated (e.g. 'update JOB-2026-925 the 28 S4 to new net pricing of $908.98' is tag S4, updates.unitCost 908.98). Net price or net pricing is the dealer cost, unitCost.",input_schema:{type:"object",properties:{item_id:{type:"string",description:"Line item ID (if known)"},tag:{type:"string",description:"Worksheet tag; with job_id, every row carrying this tag is updated"},model_number:{type:"string",description:"Optional, with tag: only rows whose model number contains this"},job_id:{type:"string",description:"Job ID or name (used with item_description to find the item)"},item_description:{type:"string",description:"Keywords to match the line item (e.g. 'desk', 'apex chair', 'table dolly')"},updates:{type:"object",properties:{qtyOrdered:{type:"number"},qtyReceived:{type:"number"},unitPrice:{type:"number"},unitCost:{type:"number"},listPrice:{type:"number"},description:{type:"string"},color:{type:"string"},modelNumber:{type:"string"},manufacturer:{type:"string"},shippingPerUnit:{type:"number"},installPerUnit:{type:"number"},deliveryDate:{type:"string"}}}},required:["updates"]}},
@@ -2244,8 +2240,8 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         const raw=_bkBookRaw();const accts=_bkBSAccounts(asOfD);const cash=_bkLiveCash();
         const bk=(b)=>b?_bkUsd(b.amount)+' as of '+b.asOf+(b.applies?'':' (dated after '+asOf+', not used)'):'--';
         let msg='## Balance Sheet lines as of '+asOf+'\nThe full statement is Financials >> Balance Sheet with To '+asOf+'. A line uses its QuickBooks book balance once that date has come; otherwise the AIOS figure.\n\n| Line | AIOS figure | QuickBooks book balance | On the sheet |\n| --- | --- | --- | --- |\n';
-        Object.keys(_BK_SYS).forEach(k=>{const b=_bkBookOf(raw,k,asOfD);const comp=k==='cash'&&cash!==null?Math.max(0,cash):null;msg+='| '+_BK_SYS[k]+' | '+(comp!==null?_bkUsd(comp)+' (live bank)':'see the Balance Sheet page')+' | '+bk(b)+' | '+(b&&b.applies?_bkUsd(b.amount):comp!==null?_bkUsd(comp):'the page figure')+' |\n'});
-        accts.forEach(a=>{msg+='| '+_bkCell(a.name)+' ('+a.kind+') | '+_bkUsd(a.computed)+' ('+a.count+' entr'+(a.count!==1?'ies':'y')+') | '+bk(a.book)+' | '+_bkUsd(a.value)+' |\n'});
+        Object.keys(BS_SYSTEM).forEach(k=>{const b=_bkBookOf(raw,k,asOfD);if(k==='commissions'&&!(b&&b.applies&&b.amount))return;const comp=k==='cash_hand'?0:k==='cash_mm'?(cash?cash.cash_mm:0):k==='cash'&&cash!==null?cash.cash:null;msg+='| '+BS_SYSTEM[k]+' | '+(comp!==null?_bkUsd(comp)+(k==='cash_hand'||!comp?'':' (live bank)'):'see the Balance Sheet page')+' | '+bk(b)+' | '+(b&&b.applies?_bkUsd(b.amount):comp!==null?_bkUsd(comp):'the page figure')+' |\n'});
+        accts.forEach(a=>{msg+='| '+_bkCell(a.label)+' ('+a.kind+') | '+_bkUsd(a.computed)+' ('+a.count+' entr'+(a.count!==1?'ies':'y')+') | '+bk(a.book)+' | '+_bkUsd(a.value)+' |\n'});
         const pl=_bkPL(_bkPeriod({from:asOf.slice(0,4)+'-01-01',to:asOf}));
         msg+='| Net Income (Jan 1 to '+asOf+') | '+_bkUsd(pl.net)+' | never typed over | '+_bkUsd(pl.net)+' |\n';
         return{success:true,message:msg};
@@ -2276,24 +2272,24 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         const ae=_bkAdminErr();if(ae)return ae;
         const lines=Array.isArray(input&&input.lines)?input.lines:[];if(!lines.length)return{error:'No book balances given.'};if(lines.length>100)return{error:'Set up to 100 lines at a time.'};
         const raw=_bkBookRaw();const next={...raw};const accts=_bkBSAccounts(new Date(2100,0,1));
-        const SYS={'cash':'cash','cash & cash equivalents':'cash','cash and cash equivalents':'cash','ar':'ar','a/r':'ar','accounts receivable':'ar','receivables':'ar','inventory':'inventory','inventory (in transit)':'inventory','ap':'ap','a/p':'ap','accounts payable':'ap','payables':'ap','commissions':'commissions','commissions payable':'commissions','commission payable':'commissions'};
+        const SYS={'cash':'cash','bank accounts':'cash','checking':'cash','cornerstone bank checking':'cash','10110 cornerstone bank checking':'cash','money market':'cash_mm','cornerstone money market':'cash_mm','10120 cornerstone money market':'cash_mm','cash on hand':'cash_hand','11000 accounts receivable':'ar','20000 accounts payable':'ap','inventory asset-1':'inventory','cash & cash equivalents':'cash','cash and cash equivalents':'cash','ar':'ar','a/r':'ar','accounts receivable':'ar','receivables':'ar','inventory':'inventory','inventory (in transit)':'inventory','ap':'ap','a/p':'ap','accounts payable':'ap','payables':'ap','commissions':'commissions','commissions payable':'commissions','commission payable':'commissions'};
         const by=(currentUser&&(currentUser.name||currentUser.email))||'admin';const at=new Date().toISOString();const done=[],skipped=[];
         lines.forEach((l,ix)=>{
           const x=l&&typeof l==='object'?l:{};const n=ix+1;
           const name=String(x.line||x.account||'').trim().replace(/\s+/g,' ');if(!name)return skipped.push('line '+n+': no line name');
-          let key=SYS[name.toLowerCase()]||null;let label=key?_BK_SYS[key]:'';
+          let key=SYS[name.toLowerCase()]||null;let label=key?BS_SYSTEM[key]:'';
           if(!key){
             const kind=String(x.kind||'').toLowerCase().trim();const ln=name.toLowerCase();
-            const hits=accts.filter(a=>a.name.toLowerCase()===ln&&(!kind||a.kind===kind));
+            const hits=accts.filter(a=>(a.name.toLowerCase()===ln||a.label.toLowerCase()===ln)&&(!kind||a.kind===kind));
             const bookHits=Object.keys(raw).filter(k=>{const c=k.indexOf(':');return c>0&&k.slice(c+1).toLowerCase()===ln&&(!kind||k.slice(0,c)===kind)});
-            if(hits.length===1){key=hits[0].key;label=hits[0].name}
-            else if(!hits.length&&bookHits.length===1){key=bookHits[0];label=key.slice(key.indexOf(':')+1)}
-            else if(['asset','liability','equity'].includes(kind)){const nm=name.slice(0,80);key=kind+':'+nm;label=nm}
+            if(hits.length===1){key=hits[0].key;label=hits[0].label}
+            else if(!hits.length&&bookHits.length===1){const c=bookHits[0].indexOf(':');key=bsKeyFor(bookHits[0].slice(0,c),bookHits[0].slice(c+1));label=bsLabel(key)}
+            else if(['asset','liability','equity'].includes(kind)){key=bsKeyFor(kind,name.slice(0,80));label=bsLabel(key)}
             else return skipped.push(name+': say whether it is an asset, liability or equity account');
           }
           const prev=next[key];
           if(prev&&typeof prev==='object'&&_bkIsDate(prev.asOf)){const lk=_brainLockCheck(prev.asOf);if(lk)return skipped.push(label+': '+lk)}
-          if(x.clear===true){if(!prev)return skipped.push(label+': has no book balance to clear');delete next[key];return done.push('cleared '+label)}
+          if(x.clear===true){const same=bsBookKeys(next,key);if(!same.length)return skipped.push(label+': has no book balance to clear');const shut=same.map(k=>next[k]&&next[k].asOf).filter(_bkIsDate).map(_brainLockCheck).find(Boolean);if(shut)return skipped.push(label+': '+shut);same.forEach(k=>delete next[k]);return done.push('cleared '+label)}
           const amt=_bkAmt(x.amount);if(!isFinite(amt))return skipped.push(label+': amount "'+x.amount+'" is not a number');
           const asOf=String(x.as_of||'').trim();if(!_bkIsDate(asOf))return skipped.push(label+': as_of must be a real date, YYYY-MM-DD');
           const lk2=_brainLockCheck(asOf);if(lk2)return skipped.push(label+': '+lk2);

@@ -88,7 +88,7 @@ assert.equal(prints.length, 1); const pdf = prints[0];
 assert.match(pdf, /CGS Commissions/); assert.doesNotMatch(pdf, /Sales Commissions|OPERATING EXPENSES/, 'the PDF has no calculated commission line');
 assert.match(pdf, /NET INCOME.{0,250}\$2000\.00/, 'the PDF net income matches the screen');
 await click('Balance Sheet');
-assert.match(text(), /Commissions Payable/, 'the Balance Sheet line is untouched');
+assert.match(text(), /24351 Simple IRA Employer Contribution/); assert.doesNotMatch(text(), /Commissions Payable/, 'no QuickBooks account, so no Balance Sheet line');
 await click('Overview'); assert.match(text(), /COMMISSIONS\$150/, 'the Overview commission figure is untouched');
 await act(async () => root.unmount()); document.body.innerHTML = '<div id="root"></div>';
 console.log('PASS P&L screen and PDF leave out the calculated commission; booked commissions still count');

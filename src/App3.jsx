@@ -4,6 +4,7 @@ import { readDocumentStatuses } from './documentStatuses.js';
 import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
 import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
 import { ownAccountName, pnlLineName } from './pnlLabels.js';
+import { BS_SYSTEM, DISTRIBUTIONS_CATEGORY, bsAccountLines, bsAmountOf, bsBookKeys, bsIsMoneyMarket, bsKeyFor, bsKindOf, bsLabel, jobIsInvoiced } from './balanceSheet.js';
 import React, { useState, useEffect, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch } from './session.js';
@@ -354,7 +355,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     if(pay.txnId){const other=vendorBills.some(o=>(o.payments||[]).some(p=>p.txnId===pay.txnId&&p.id!==pay.id));if(!other){const t=manualTxns.find(x=>x.id===pay.txnId);if(t&&t.billId){const {billId,billLinkedCategory,...rest}=t;_vbTxnWrite({...rest,category:billLinkedCategory||'Uncategorized'})}}}
     notify('Payment removed');
   };
-  const _plMovementCats=new Set(['Transfer','Owner Draw','Owner Investment',BILL_PAYMENT_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
+  const _plMovementCats=new Set(['Transfer','Owner Draw','Owner Investment',DISTRIBUTIONS_CATEGORY,BILL_PAYMENT_CATEGORY,'Bill Payment',VENDOR_PAYMENT_CATEGORY]);
   // Also hard-exclude balance-sheet rows (asset/liability by type OR legacy category)
   // so no row can ever count in both the P&L and the Balance Sheet.
   const _isManualPL=t=>!t.plaidId&&!t.billId&&t.source!=='statement'&&!_plMovementCats.has(t.category)&&t.type!=='asset'&&t.type!=='liability'&&t.category!=='asset'&&t.category!=='liability';
@@ -404,7 +405,9 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   // _stableNumFin and _finDocStatuses were previously declared further down (AP
   // section); they are declared here instead so the AR block can use them too.
   const _stableNumFin=(prefix,a,b)=>prefix+(a||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase()+'-'+(b||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase();
-  const _jobInvoiced=(j,f)=>{if((f.totalInvoiced||0)>0)return true;const raw=_finDocStatuses[_stableNumFin('INV-',j.id,j.customer)];const st=(raw&&typeof raw==='object')?raw.status:raw;return !!st&&st!=='new';};
+  const _jobInvoiced=(j,f)=>jobIsInvoiced(j,f.totalInvoiced,_finDocStatuses);
+  // Jobs moved to Invoiced and still owed, with nothing invoiced on them: receivables leave them out (Dec 30 2026).
+  const arMissing=jobs.filter(j=>j.phase==='Invoiced'&&j.paymentStatus!=='paid').map(j=>({job:j,f:getJobFinancials(j.id)})).filter(x=>!_jobInvoiced(x.job,x.f));
   const arAging={current:0,t30:0,t60:0,t90:0,over90:0};
   filteredJobs.filter(j=>j.paymentStatus!=="paid").forEach(j=>{const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return;const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);const days=Math.floor((now-inv)/86400000);if(days<=0)arAging.current+=f.totalRevenue;else if(days<=30)arAging.t30+=f.totalRevenue;else if(days<=60)arAging.t60+=f.totalRevenue;else if(days<=90)arAging.t90+=f.totalRevenue;else arAging.over90+=f.totalRevenue});
   const totalAR=arAging.current+arAging.t30+arAging.t60+arAging.t90+arAging.over90;
@@ -571,28 +574,33 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   //    cash, undelivered items, accrued commissions, the sum of entries) stays underneath for
   //    reference. A book balance can also add a QuickBooks account the AIOS has no entries for.
   //    Bank transactions never have to be deleted to make the sheet tie out.
+  // (Dec 30 2026) Sections, account numbers, merged spellings and left-out lines: balanceSheet.js.
   const BS_BOOK_ID='BS_BOOK_BALANCES';
   const _bsIsDate=(v)=>_vbIsDate(v)&&_finIso(parseLocalDate(v))===v;
   const _bsDate=(iso)=>{const d=parseLocalDate(iso);return d?d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'}):String(iso||'')};
   const _bsBookRaw=(()=>{const r=(customSops||[]).find(s2=>s2.id===BS_BOOK_ID);let d=null;try{d=r?JSON.parse(r.content||'{}'):null}catch{d=null}const l=d&&typeof d==='object'?d.lines:null;return l&&typeof l==='object'&&!Array.isArray(l)?l:{}})();
   const _bsBookOf=(key)=>{const v=_bsBookRaw[key];if(!v||typeof v!=='object')return null;const amt=Number(v.amount);if(!isFinite(amt)||!_bsIsDate(v.asOf))return null;const d=parseLocalDate(v.asOf);return {amount:_vbMoney(amt),asOf:v.asOf,memo:String(v.memo||''),setBy:String(v.setBy||''),applies:!!d&&d<=toD}};
-  const _bsKind=(t)=>t.type==='asset'||t.category==='asset'?'asset':t.type==='liability'||t.category==='liability'?'liability':t.type==='equity'?'equity':'';
-  const _bsEntries=manualTxns.filter(t=>{if(!_bsKind(t))return false;if(t.account&&_bankAcctMetaGlobal[t.account]&&_bankAcctMetaGlobal[t.account].excluded)return false;if(_acctFilterActiveGlobal&&!_selectedAcctIdsGlobal.includes(t.account))return false;if(!t.date)return true;const d=parseLocalDate(t.date)||new Date(t.date);return !isNaN(d.getTime())&&d<=toD});
-  const _BS_OTHER={asset:'Other Assets',liability:'Other Liabilities',equity:'Other Equity'};
-  const _bsAccounts=(kind)=>{const m={};_bsEntries.filter(t=>_bsKind(t)===kind).forEach(t=>{const c=String(t.category||'').trim();const n=!c||c===kind||c==='Uncategorized'?_BS_OTHER[kind]:c;if(!m[n])m[n]={name:n,txns:[],sum:0};m[n].txns.push(t);m[n].sum+=parseFloat(t.amount)||0});Object.keys(_bsBookRaw).forEach(k=>{if(k.indexOf(kind+':')!==0)return;const n=k.slice(kind.length+1);const b=_bsBookOf(k);if(n&&b&&b.applies&&!m[n])m[n]={name:n,txns:[],sum:0}});return Object.values(m).sort((a,b)=>a.name.localeCompare(b.name)).map(g=>{const key=kind+':'+g.name;const book=_bsBookOf(key);const computed=_vbMoney(g.sum);return {key,label:g.name,kind,computed,book,value:book&&book.applies?book.amount:computed,txns:g.txns.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')))}})};
-  const _bsSys=(key,label,computed)=>{const book=_bsBookOf(key);const c=_vbMoney(computed);return {key,label,computed:c,book,value:book&&book.applies?book.amount:c}};
+  const _bsEntries=manualTxns.filter(t=>{if(!bsKindOf(t))return false;if(t.account&&_bankAcctMetaGlobal[t.account]&&_bankAcctMetaGlobal[t.account].excluded)return false;if(_acctFilterActiveGlobal&&!_selectedAcctIdsGlobal.includes(t.account))return false;if(!t.date)return true;const d=parseLocalDate(t.date)||new Date(t.date);return !isNaN(d.getTime())&&d<=toD});
+  const _bsSys=(key,computed)=>{const book=_bsBookOf(key);const c=_vbMoney(computed);return {key,label:BS_SYSTEM[key],computed:c,book,value:book&&book.applies?book.amount:c}};
   const bsModel=(()=>{
-    const cash=_bsSys('cash','Cash & Cash Equivalents',liveBankCash!==null?Math.max(0,liveBankCash):Math.max(0,paidRev-totalAP));
-    const ar=_bsSys('ar','Accounts Receivable',totalAR);
-    const inv=_bsSys('inventory','Inventory (In Transit)',filteredItems.reduce((s2,i)=>s2+(i.unitCost||0)*Math.max(0,i.qtyOrdered-i.qtyReceived),0));
-    const ap=_bsSys('ap','Accounts Payable',totalAP);
-    const comm=_bsSys('commissions','Commissions Payable',totalComm);
-    const assetAccts=_bsAccounts('asset'),liabAccts=_bsAccounts('liability'),equityAccts=_bsAccounts('equity');
+    const accts=bsAccountLines(_bsEntries,_bsBookRaw,_bsBookOf).map(l=>({...l,txns:l.txns.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')))}));
+    const pick=(kind,section)=>accts.filter(l=>l.kind===kind&&l.section===section);
+    // 10110 is the live Midwest bank account; a linked money market account feeds 10120.
+    const live=(mm)=>liveBankAccounts.filter(a=>bsIsMoneyMarket(a)===mm).reduce((s2,a)=>s2+(Number(a.current)||0),0);
+    const cash=_bsSys('cash',liveBankCash!==null?Math.max(0,live(false)):Math.max(0,paidRev-totalAP)),cashMm=_bsSys('cash_mm',live(true)),cashHand=_bsSys('cash_hand',0);
+    const ar=_bsSys('ar',totalAR);
+    const inv=_bsSys('inventory',filteredItems.reduce((s2,i)=>s2+(i.unitCost||0)*Math.max(0,i.qtyOrdered-i.qtyReceived),0));
+    const ap=_bsSys('ap',totalAP);
+    // Commissions Payable has no QuickBooks account: listed only when someone sets a QuickBooks balance on it.
+    const commLine=_bsSys('commissions',totalComm),comm=commLine.book&&commLine.book.applies&&commLine.book.amount?commLine:null;
+    const curAssets=pick('asset','current'),fixedAssets=pick('asset','fixed'),otherAssets=pick('asset','other');
+    const curLiabs=pick('liability','current'),otherLiabs=pick('liability','other'),equityAccts=accts.filter(l=>l.kind==='equity');
     const sum=(a)=>_vbMoney(a.reduce((s2,l)=>s2+l.value,0));
-    const totalCurrentAssets=sum([cash,ar,inv]),totalOtherAssets=sum(assetAccts),totalAssets=_vbMoney(totalCurrentAssets+totalOtherAssets);
-    const totalCurrentLiab=sum([ap,comm]),totalOtherLiab=sum(liabAccts),totalLiab=_vbMoney(totalCurrentLiab+totalOtherLiab);
+    const totalBank=sum([cash,cashMm,cashHand]),totalOtherCurrent=sum([inv,...curAssets]),totalCurrentAssets=_vbMoney(totalBank+ar.value+totalOtherCurrent);
+    const totalFixed=sum(fixedAssets),totalOtherAssets=sum(otherAssets),totalAssets=_vbMoney(totalCurrentAssets+totalFixed+totalOtherAssets);
+    const totalOtherCurrentLiab=sum([...curLiabs,...(comm?[comm]:[])]),totalCurrentLiab=_vbMoney(ap.value+totalOtherCurrentLiab),totalOtherLiab=sum(otherLiabs),totalLiab=_vbMoney(totalCurrentLiab+totalOtherLiab);
     const ni=_vbMoney(netIncome),totalEquity=_vbMoney(sum(equityAccts)+ni),totalLiabEquity=_vbMoney(totalLiab+totalEquity);
-    return {cash,ar,inv,ap,comm,assetAccts,liabAccts,equityAccts,totalCurrentAssets,totalOtherAssets,totalAssets,totalCurrentLiab,totalOtherLiab,totalLiab,netIncome:ni,totalEquity,totalLiabEquity,isBalanced:Math.abs(totalAssets-totalLiabEquity)<0.01,bookCount:[cash,ar,inv,ap,comm,...assetAccts,...liabAccts,...equityAccts].filter(l=>l.book&&l.book.applies).length};
+    return {accts,cash,cashMm,cashHand,ar,inv,ap,comm,curAssets,fixedAssets,otherAssets,curLiabs,otherLiabs,equityAccts,totalBank,totalOtherCurrent,totalCurrentAssets,totalFixed,totalOtherAssets,totalAssets,totalOtherCurrentLiab,totalCurrentLiab,totalOtherLiab,totalLiab,netIncome:ni,totalEquity,totalLiabEquity,isBalanced:Math.abs(totalAssets-totalLiabEquity)<0.01,bookCount:[cash,cashMm,cashHand,ar,inv,ap,...(comm?[comm]:[]),...accts].filter(l=>l.book&&l.book.applies).length};
   })();
   const _bsBookWrite=(lines)=>addSop({id:BS_BOOK_ID,title:'Balance Sheet book balances',cat:'Settings',icon:'file',content:JSON.stringify({lines,updatedAt:new Date().toISOString(),updatedBy:_glUser}),custom:true});
   const _bsBookSave=()=>{
@@ -601,7 +609,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     if(raw===''||!isFinite(amt)){notify('Enter the QuickBooks balance, like 145200.54 or -25000','error');return}
     if(!_bsIsDate(e.asOf)){notify('Enter the date the QuickBooks balance is as of','error');return}
     let key=e.key,label=e.label;
-    if(e.isNew){const n=String(e.name||'').trim().replace(/\s+/g,' ').slice(0,80);if(!n){notify('Enter the account name as it reads in QuickBooks','error');return}key=e.kind+':'+n;label=n}
+    if(e.isNew){const n=String(e.name||'').trim().replace(/\s+/g,' ').slice(0,80);if(!n){notify('Enter the account name as it reads in QuickBooks','error');return}key=bsKeyFor(e.kind,n);label=bsLabel(key)}
     if(!key){setBsEdit(null);return}
     const prev=_bsBookRaw[key];
     if(prev&&_vbIsDate(prev.asOf)&&_isLockedDate(prev.asOf)){notify(_lockMsg(prev.asOf),'error');return}
@@ -611,15 +619,15 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     notify('QuickBooks book balance saved: '+label+' '+fmt(_vbMoney(amt))+' as of '+_bsDate(e.asOf));
   };
   const _bsBookClear=async(key,label)=>{
-    const prev=_bsBookRaw[key];if(!prev)return;
-    if(_vbIsDate(prev.asOf)&&_isLockedDate(prev.asOf)){notify(_lockMsg(prev.asOf),'error');return}
+    const keys=bsBookKeys(_bsBookRaw,key);if(!keys.length)return;
+    const shut=keys.map(k=>_bsBookRaw[k]&&_bsBookRaw[k].asOf).find(d=>_vbIsDate(d)&&_isLockedDate(d));if(shut){notify(_lockMsg(shut),'error');return}
     const ok=typeof fCtx.confirm==='function'?await fCtx.confirm('Remove the QuickBooks book balance on '+label+'? The line goes back to the figure the AIOS works out.'):true;
     if(!ok)return;
-    const next={..._bsBookRaw};delete next[key];_bsBookWrite(next);setBsEdit(null);
+    const next={..._bsBookRaw};keys.forEach(k=>delete next[k]);_bsBookWrite(next);setBsEdit(null);
     notify('QuickBooks book balance removed: '+label);
   };
   const _allPnlKeys=()=>{const o={rev_sales:true,rev_undated:true,cogs_furn:true};pnlRevCats.forEach(c=>o['revc_'+c.name]=true);pnlExpCats.forEach(c=>o['expc_'+c.name]=true);return o;};
-  const _allBsKeys=()=>{const o={bs_cash:true,bs_ar:true,bs_inv:true,bs_ap:true,bs_comm:true};[...bsModel.assetAccts,...bsModel.liabAccts,...bsModel.equityAccts].forEach(l=>{o['bsa_'+l.key]=true});return o;};
+  const _allBsKeys=()=>{const o={bs_cash:true,bs_cash_mm:true,bs_cash_hand:true,bs_ar:true,bs_inv:true,bs_ap:true,bs_comm:true};bsModel.accts.forEach(l=>{o['bsa_'+l.key]=true});return o;};
   const _periodLabel=new Date(dateFrom+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'})+' \u2013 '+new Date(dateTo+'T12:00:00').toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
 
 
@@ -676,24 +684,32 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       const _pe=(v)=>String(v==null?'':v).replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
       const _pdfBsDet=(label,sub,amt)=>'<tr style="border-bottom:1px solid #f2f2f2"><td style="padding:4px 12px 4px 30px;color:#777;font-size:12px">'+_pe(label)+(sub?' <span style="color:#bbb;font-size:11px">'+_pe(sub)+'</span>':'')+'</td><td style="text-align:right;padding:4px 0;color:#777;font-size:12px">'+_pm(amt)+'</td></tr>';
       const _pdfLine=(line,openKey,details)=>{const b=line.book&&line.book.applies?line.book:null;let h='<tr style="border-bottom:1px solid #eee"><td style="padding:6px 12px;color:#555">'+_pe(line.label)+(b?' <span style="color:#999;font-size:11px">QuickBooks book balance as of '+_pe(_bsDate(b.asOf))+' (AIOS figure '+_pm(line.computed)+')</span>':'')+'</td><td style="text-align:right;padding:6px 0">'+_pm(line.value)+'</td></tr>';if(bsOpen[openKey])details.forEach(d=>{h+=_pdfBsDet(d[0],d[1],d[2])});return h};
-      const _pdfAccts=(lines)=>lines.map(l=>_pdfLine(l,'bsa_'+l.key,l.txns.map(t=>[t.description||'Entry',t.date||'',parseFloat(t.amount)||0]))).join('');
+      const _pdfAccts=(lines)=>lines.map(l=>_pdfLine(l,'bsa_'+l.key,l.txns.map(t=>[t.description||'Entry',t.date||'',bsAmountOf(t)]))).join('');
       const _pdfSub=(t)=>'<tr style="border-bottom:2px solid #ddd"><td colspan="2" style="padding:8px 0;font-weight:600;font-size:13px;color:#555">'+t+'</td></tr>';
       const _pdfTot=(t,v)=>'<tr style="border-top:2px solid #222;font-weight:700"><td style="padding:8px 0">'+t+'</td><td style="text-align:right;padding:8px 0">'+_pm(v)+'</td></tr>';
       html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Balance Sheet</div><div style="font-size:12px;color:#888;margin-bottom:20px">As of: '+_pe(_bsDate(dateTo))+'</div>';
       html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><tbody>';
       html+='<tr style="border-bottom:2px solid #222;background:#f9f9f9"><td colspan="2" style="padding:10px 0;font-weight:700;font-size:15px">ASSETS</td></tr>';
-      html+=_pdfSub('Current Assets');
-      html+=_pdfLine(M.cash,'bs_cash',liveBankAccounts.map(a=>[(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0]));
+      const _pdfSum=(t,v)=>'<tr style="border-bottom:1px solid #ddd;font-weight:600"><td style="padding:6px 12px;color:#333">'+t+'</td><td style="text-align:right;padding:6px 0">'+_pm(v)+'</td></tr>';
+      const _pdfLive=(mm)=>liveBankAccounts.filter(a=>bsIsMoneyMarket(a)===mm).map(a=>[(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0]);
+      html+=_pdfSub('Current Assets >> Bank Accounts');
+      html+=_pdfLine(M.cash,'bs_cash',_pdfLive(false))+_pdfLine(M.cashMm,'bs_cash_mm',_pdfLive(true))+_pdfLine(M.cashHand,'bs_cash_hand',[])+_pdfSum('Total Bank Accounts',M.totalBank);
+      html+=_pdfSub('Current Assets >> Accounts Receivable');
       html+=_pdfLine(M.ar,'bs_ar',arJobsList.map(x=>[x.job.name,x.customer,x.amount]));
-      html+=_pdfLine(M.inv,'bs_inv',invItemsList.slice(0,40).map(x=>[x.item.description||'Item',x.jobName,x.value]));
-      if(M.assetAccts.length){html+=_pdfSub('Other Assets')+_pdfAccts(M.assetAccts)}
+      html+=_pdfSub('Current Assets >> Other Current Assets');
+      html+=_pdfLine(M.inv,'bs_inv',invItemsList.slice(0,40).map(x=>[x.item.description||'Item',x.jobName,x.value]))+_pdfAccts(M.curAssets)+_pdfSum('Total Other Current Assets',M.totalOtherCurrent);
+      html+=_pdfSum('Total Current Assets',M.totalCurrentAssets);
+      html+=_pdfSub('Fixed Assets')+_pdfAccts(M.fixedAssets)+_pdfSum('Total Fixed Assets',M.totalFixed);
+      if(M.otherAssets.length){html+=_pdfSub('Other Assets')+_pdfAccts(M.otherAssets)}
       html+=_pdfTot('TOTAL ASSETS',M.totalAssets);
       html+='<tr><td colspan="2" style="padding:8px 0"></td></tr>';
       html+='<tr style="border-bottom:2px solid #222;background:#f9f9f9"><td colspan="2" style="padding:10px 0;font-weight:700;font-size:15px">LIABILITIES</td></tr>';
-      html+=_pdfSub('Current Liabilities');
+      html+=_pdfSub('Current Liabilities >> Accounts Payable');
       html+=_pdfLine(M.ap,'bs_ap',apVendorList.map(v2=>[v2.name,v2.items+' bills',v2.total]));
-      html+=_pdfLine(M.comm,'bs_comm',commByRep.map(r2=>[r2.name,'',r2.amount]));
-      if(M.liabAccts.length){html+=_pdfSub('Other Liabilities')+_pdfAccts(M.liabAccts)}
+      html+=_pdfSub('Current Liabilities >> Other Current Liabilities')+_pdfAccts(M.curLiabs);
+      if(M.comm)html+=_pdfLine(M.comm,'bs_comm',commByRep.map(r2=>[r2.name,'',r2.amount]));
+      html+=_pdfSum('Total Other Current Liabilities',M.totalOtherCurrentLiab)+_pdfSum('Total Current Liabilities',M.totalCurrentLiab);
+      if(M.otherLiabs.length){html+=_pdfSub('Other Liabilities')+_pdfAccts(M.otherLiabs)}
       html+=_pdfTot('TOTAL LIABILITIES',M.totalLiab);
       html+='<tr><td colspan="2" style="padding:8px 0"></td></tr>';
       html+='<tr style="border-bottom:2px solid #222;background:#f0fdf4"><td colspan="2" style="padding:10px 0;font-weight:700;font-size:15px">EQUITY</td></tr>';
@@ -741,8 +757,14 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     {_glIsAdmin&&b&&<button className="bs-book-clear" onClick={ev=>{ev.stopPropagation();_bsBookClear(line.key,line.label)}} style={{...btn,borderColor:"#333",color:"#9a9a9a"}}>Clear</button>}
   </div>};
   const _bsLine=(line,key,label,sub,value,color,openMap,toggle,children,pctBase)=>{const b=line.book;const applied=!!(b&&b.applies);return _drillRow(key,line.label,applied?'QuickBooks book balance '+_bsDate(b.asOf):sub,line.value,color,openMap,toggle,<>{_bsBookRow(line,color)}{applied&&_drillChild(key+'_aios','AIOS figure, not used while the book balance applies',sub||'',line.computed,color,null)}{children}</>,pctBase)};
-  const _bsAcctRows=(lines,color,pctBase)=>lines.map(l=>_bsLine(l,'bsa_'+l.key,l.label,l.txns.length?l.txns.length+' entr'+(l.txns.length!==1?'ies':'y'):'QuickBooks line',l.value,color,bsOpen,_toggleBs,l.txns.map(t=>_drillChild('bst_'+t.id,t.description||'Entry',t.date||'',parseFloat(t.amount)||0,color,()=>_txnJump(t))),pctBase));
+  const _bsAcctRows=(lines,color,pctBase)=>lines.map(l=>_bsLine(l,'bsa_'+l.key,l.label,l.txns.length?l.txns.length+' entr'+(l.txns.length!==1?'ies':'y'):'QuickBooks line',l.value,color,bsOpen,_toggleBs,l.txns.map(t=>_drillChild('bst_'+t.id,t.description||'Entry',t.date||'',bsAmountOf(t),color,()=>_txnJump(t))),pctBase));
   const _bsAddLine=(kind,color)=>!_glIsAdmin?null:(bsEdit&&bsEdit.isNew&&bsEdit.kind===kind)?_bsEditor(color):<div style={{padding:"8px 14px"}}><button className={'bs-add-'+kind} onClick={()=>setBsEdit({isNew:true,kind,name:'',amount:'',asOf:dateTo,memo:''})} style={{padding:"4px 12px",borderRadius:6,border:"1px dashed "+color+"55",background:"transparent",color,fontSize:11,cursor:"pointer",fontFamily:"inherit",fontWeight:600}}>+ Add a QuickBooks line</button></div>;
+  // Said on Receivables and beside the receivables line: these jobs are owed and not counted.
+  const _arMissingNote=()=>arMissing.length===0?null:<div className="ar-missing" role="status" style={{margin:"8px 0",padding:"10px 14px",borderRadius:10,background:"rgba(251,191,36,0.06)",border:"1px solid rgba(251,191,36,0.3)",fontSize:12.5,color:"#d4d4d4",lineHeight:1.6}}>
+    <div style={{fontWeight:700,color:"#fbbf24"}}>{arMissing.length+' job'+(arMissing.length!==1?'s are':' is')+' marked Invoiced with no invoiced line items, so receivables leave '+(arMissing.length!==1?'them':'it')+' out'}</div>
+    <div>Open the job and mark its line items invoiced, or issue its invoice in Documents.</div>
+    {arMissing.map(x=><button key={x.job.id} onClick={()=>{fCtx.setSelectedJob(x.job.id);fCtx.setPage('jobs')}} style={{display:"block",padding:"4px 0",border:"none",background:"transparent",color:"#fbbf24",fontSize:12.5,cursor:"pointer",fontFamily:"inherit",textAlign:"left"}}>{x.job.name+' '+fmt(x.f.totalRevenue)}</button>)}
+  </div>;
   const _bsSubhead=(t)=><div style={{padding:"16px 14px 4px 14px"}}><span style={{fontSize:9.5,fontWeight:600,color:"#8a8a8a",letterSpacing:2,textTransform:"uppercase",fontFamily:"'Satoshi',sans-serif"}}>{t}</span></div>;
   const kpi=(label,value,sub,color)=><Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>{label}</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:color||"#f0f0f0",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={value}/></div>{sub&&<div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{sub}</div>}</Card>;
 
@@ -849,7 +871,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     {tab==="balance"&&(()=>{
       // Balance Sheet figures come from bsModel (above), which the PDF export prints too.
       const M=bsModel;
-      const inventory=M.inv.value,bsCash=M.cash.value;
+      const inventory=M.inv.value;
       const bsTotalCurrentAssets=M.totalCurrentAssets,bsTotalAssets=M.totalAssets;
       const bsTotalCurrentLiab=M.totalCurrentLiab,bsTotalLiab=M.totalLiab;
       const bsRetained=M.netIncome,bsEquity=M.totalEquity;
@@ -859,11 +881,16 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       const bsLine=(label,value,indent,bold,color,border)=><div style={{display:"flex",justifyContent:"space-between",padding:(bold?"10px":"6px")+" "+(indent?"16px":"0"),borderBottom:border?"2px solid #222":"1px solid #111",background:bold&&border?"#0a0a0a":"transparent"}}><span style={{fontSize:bold?14:13,fontWeight:bold?700:400,color:bold?"#f0f0f0":"#a3a3a3"}}>{label}</span><span style={{fontSize:bold?15:13,fontWeight:bold?800:500,color:color||"#f0f0f0",fontFamily:"'JetBrains Mono',monospace"}}>{typeof value==='number'?fmt(value):value}</span></div>;
 
 
+      const _bsSum=(label,value)=><div className="bs-sum" style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"9px 14px",borderBottom:"1px solid rgba(255,255,255,0.05)"}}><span style={{fontSize:12.5,fontWeight:600,color:"#b8b8b8",fontFamily:"'Satoshi',sans-serif"}}>{label}</span><span style={{fontSize:13,fontWeight:700,color:"#d4d4d4",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(value)}</span></div>;
+      const _bsBank=(line,openKey,mm)=>{const linked=mm===null?[]:liveBankAccounts.filter(a=>bsIsMoneyMarket(a)===mm);const est=mm===false&&liveBankCash===null;return _bsLine(line,openKey,line.label,linked.length?linked.length+' bank account'+(linked.length!==1?'s':'')+' (live)':est?'estimated (no bank sync)':'QuickBooks line',line.value,'#34d399',bsOpen,_toggleBs,
+        est?[_drillChild('cash_est','Estimated from collected revenue minus payables','connect the bank feed for live balances',line.computed,'#34d399',()=>setTab('banking'))]:linked.map((a,ai)=>_drillChild(openKey+'_'+ai,(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0,'#34d399',()=>setTab('banking'))),bsTotalAssets)};
+
+
       return <div style={{display:"flex",flexDirection:"column",gap:16}}>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12}} className="resp-grid-4">
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL ASSETS</div><div style={{fontSize:22,fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace"}}><AnimNum value={fmt(bsTotalAssets)}/></div></Card>
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL LIABILITIES</div><div style={{fontSize:22,fontWeight:800,color:"#f97316",fontFamily:"'JetBrains Mono',monospace"}}><AnimNum value={fmt(bsTotalLiab)}/></div></Card>
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>EQUITY</div><div style={{fontSize:22,fontWeight:800,color:bsEquity>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace"}}><AnimNum value={fmt(bsEquity)}/></div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL ASSETS</div><div style={{fontSize:22,fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(bsTotalAssets)}</div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL LIABILITIES</div><div style={{fontSize:22,fontWeight:800,color:"#f97316",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(bsTotalLiab)}</div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>EQUITY</div><div style={{fontSize:22,fontWeight:800,color:bsEquity>=0?"#34d399":"#f87171",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(bsEquity)}</div></Card>
           <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>BALANCED</div><div style={{fontSize:22,fontWeight:800,color:isBalanced?"#34d399":"#f87171"}}>{isBalanced?"Yes":"No"}</div><div style={{fontSize:11,color:"#737373",marginTop:4}}>A = L + E</div></Card>
         </div>
 
@@ -884,21 +911,31 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
           <div style={{marginBottom:30}}>
             <div style={{display:"flex",alignItems:"center",gap:10,padding:"0 0 10px 0",borderBottom:"1px solid rgba(45,212,191,0.25)"}}><span style={{color:"#2dd4bf",display:"flex"}}><I n="chart" s={13}/></span><span style={{fontSize:11,fontWeight:700,color:"#2dd4bf",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>ASSETS</span></div>
             <div style={{padding:"12px 14px 4px 14px"}}><span style={{fontSize:9.5,fontWeight:600,color:"#8a8a8a",letterSpacing:2,textTransform:"uppercase",fontFamily:"'Satoshi',sans-serif"}}>Current Assets</span></div>
-            {_bsLine(M.cash,'bs_cash','Cash & Cash Equivalents',liveBankAccounts.length>0?liveBankAccounts.length+' bank account'+(liveBankAccounts.length!==1?'s':'')+' (live)':'estimated (no bank sync)',bsCash,'#34d399',bsOpen,_toggleBs,
-              liveBankAccounts.length>0?liveBankAccounts.map((a,ai)=>_drillChild('cash_'+ai,(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0,'#34d399',()=>setTab('banking'))):[_drillChild('cash_est','Estimated from collected revenue minus payables','connect the bank feed for live balances',bsCash,'#34d399',()=>setTab('banking'))],bsTotalAssets
-            )}
-            {_bsLine(M.ar,'bs_ar','Accounts Receivable',arJobsList.length+' invoiced unpaid job'+(arJobsList.length!==1?'s':''),totalAR,'#2dd4bf',bsOpen,_toggleBs,
+            {_bsSubhead('Bank Accounts')}
+            {_bsBank(M.cash,'bs_cash',false)}
+            {_bsBank(M.cashMm,'bs_cash_mm',true)}
+            {_bsBank(M.cashHand,'bs_cash_hand',null)}
+            {_bsSum('Total Bank Accounts',M.totalBank)}
+            {_bsSubhead('Accounts Receivable')}
+            {_arMissingNote()}
+            {_bsLine(M.ar,'bs_ar',M.ar.label,arJobsList.length+' invoiced unpaid job'+(arJobsList.length!==1?'s':''),totalAR,'#2dd4bf',bsOpen,_toggleBs,
               arJobsList.map(x=>_drillChild('ar_'+x.job.id,x.job.name,x.customer,x.amount,'#2dd4bf',()=>{fCtx.setSelectedJob(x.job.id);fCtx.setPage('jobs')})),bsTotalAssets
             )}
-            {_bsLine(M.inv,'bs_inv','Inventory (In Transit)',invItemsList.length+' undelivered item'+(invItemsList.length!==1?'s':''),inventory,'#a78bfa',bsOpen,_toggleBs,
+            {_bsSubhead('Other Current Assets')}
+            {_bsLine(M.inv,'bs_inv',M.inv.label,invItemsList.length+' undelivered item'+(invItemsList.length!==1?'s':''),inventory,'#a78bfa',bsOpen,_toggleBs,
               <>
                 {invItemsList.slice(0,40).map(x=>_drillChild('inv_'+x.item.id,x.item.description||'Item',x.jobName,x.value,'#a78bfa',()=>{fCtx.setSelectedJob(x.jobId);fCtx.setPage('jobs')}))}
                 {invItemsList.length>40&&_drillChild('inv_more','... and '+(invItemsList.length-40)+' more items','',invItemsList.slice(40).reduce((s2,x)=>s2+x.value,0),'#a78bfa',null)}
               </>,bsTotalAssets
             )}
+            {_bsAcctRows(M.curAssets,'#a78bfa',bsTotalAssets)}
+            {_bsSum('Total Other Current Assets',M.totalOtherCurrent)}
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 14px",borderTop:"1px solid rgba(255,255,255,0.07)"}}><span style={{fontSize:13,fontWeight:600,color:"#d4d4d4",fontFamily:"'Satoshi',sans-serif"}}>Total Current Assets</span><span style={{fontSize:14,fontWeight:700,color:"#f5f5f5",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(bsTotalCurrentAssets)}</span></div>
-            {(M.assetAccts.length>0||_glIsAdmin)&&_bsSubhead('Other Assets')}
-            {_bsAcctRows(M.assetAccts,'#8b5cf6',bsTotalAssets)}
+            {_bsSubhead('Fixed Assets')}
+            {_bsAcctRows(M.fixedAssets,'#8b5cf6',bsTotalAssets)}
+            {_bsSum('Total Fixed Assets',M.totalFixed)}
+            {M.otherAssets.length>0&&_bsSubhead('Other Assets')}
+            {_bsAcctRows(M.otherAssets,'#8b5cf6',bsTotalAssets)}
             {_bsAddLine('asset','#8b5cf6')}
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 14px",borderTop:"1px solid rgba(255,255,255,0.10)",borderBottom:"3px double rgba(255,255,255,0.16)"}}><span style={{fontSize:12,fontWeight:800,color:"#ffffff",letterSpacing:2.5,fontFamily:"'Satoshi',sans-serif"}}>TOTAL ASSETS</span><span style={{fontSize:16,fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}>{fmt(bsTotalAssets)}</span></div>
           </div>
@@ -907,15 +944,19 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
           <div style={{marginBottom:30}}>
             <div style={{display:"flex",alignItems:"center",gap:10,padding:"0 0 10px 0",borderBottom:"1px solid rgba(249,115,22,0.25)"}}><span style={{color:"#f97316",display:"flex"}}><I n="receipt" s={13}/></span><span style={{fontSize:11,fontWeight:700,color:"#f97316",letterSpacing:3,fontFamily:"'Satoshi',sans-serif"}}>LIABILITIES</span></div>
             <div style={{padding:"12px 14px 4px 14px"}}><span style={{fontSize:9.5,fontWeight:600,color:"#8a8a8a",letterSpacing:2,textTransform:"uppercase",fontFamily:"'Satoshi',sans-serif"}}>Current Liabilities</span></div>
-            {_bsLine(M.ap,'bs_ap','Accounts Payable',apVendorList.length+' vendor'+(apVendorList.length!==1?'s':'')+' owed',totalAP,'#f97316',bsOpen,_toggleBs,
+            {_bsSubhead('Accounts Payable')}
+            {_bsLine(M.ap,'bs_ap',M.ap.label,apVendorList.length+' vendor'+(apVendorList.length!==1?'s':'')+' owed',totalAP,'#f97316',bsOpen,_toggleBs,
               apVendorList.map(v2=>_drillChild('ap_'+v2.name,v2.name,v2.items+' bill'+(v2.items!==1?'s':''),v2.total,'#f97316',()=>setTab('ap'))),bsTotalCurrentLiab
             )}
-            {_bsLine(M.comm,'bs_comm','Commissions Payable',commByRep.length+' rep'+(commByRep.length!==1?'s':''),totalComm,'#fbbf24',bsOpen,_toggleBs,
+            {_bsSubhead('Other Current Liabilities')}
+            {_bsAcctRows(M.curLiabs,'#f97316',bsTotalLiab)}
+            {M.comm&&_bsLine(M.comm,'bs_comm',M.comm.label,commByRep.length+' rep'+(commByRep.length!==1?'s':''),totalComm,'#fbbf24',bsOpen,_toggleBs,
               commByRep.map(r2=>_drillChild('bc_'+r2.name,r2.name,'',r2.amount,'#fbbf24',null)),bsTotalCurrentLiab
             )}
+            {_bsSum('Total Other Current Liabilities',M.totalOtherCurrentLiab)}
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 14px",borderTop:"1px solid rgba(255,255,255,0.07)"}}><span style={{fontSize:13,fontWeight:600,color:"#d4d4d4",fontFamily:"'Satoshi',sans-serif"}}>Total Current Liabilities</span><span style={{fontSize:14,fontWeight:700,color:"#f5f5f5",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(bsTotalCurrentLiab)}</span></div>
-            {(M.liabAccts.length>0||_glIsAdmin)&&_bsSubhead('Other Liabilities')}
-            {_bsAcctRows(M.liabAccts,'#f97316',bsTotalLiab)}
+            {M.otherLiabs.length>0&&_bsSubhead('Other Liabilities')}
+            {_bsAcctRows(M.otherLiabs,'#f97316',bsTotalLiab)}
             {_bsAddLine('liability','#f97316')}
             <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"12px 14px",borderTop:"1px solid rgba(255,255,255,0.10)",borderBottom:"3px double rgba(255,255,255,0.16)"}}><span style={{fontSize:12,fontWeight:800,color:"#ffffff",letterSpacing:2.5,fontFamily:"'Satoshi',sans-serif"}}>TOTAL LIABILITIES</span><span style={{fontSize:16,fontWeight:800,color:"#f97316",fontFamily:"'JetBrains Mono',monospace",letterSpacing:-0.3}}>{fmt(bsTotalLiab)}</span></div>
           </div>
@@ -939,10 +980,10 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
 
         <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}} className="resp-grid-2">
           <Card style={{padding:16}}><div style={{fontSize:15,fontWeight:800,color:"#f0f0f0",marginBottom:14,fontFamily:"'JetBrains Mono',monospace"}}>Asset Breakdown</div>
-            {[{label:"Cash",value:bsCash,color:"#34d399"},{label:"Receivables",value:M.ar.value,color:"#2dd4bf"},{label:"Inventory",value:inventory,color:"#a78bfa"}].map(a=><div key={a.label} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span><span style={{fontSize:11,color:"#737373"}}>{bsTotalAssets>0?(a.value/bsTotalAssets*100).toFixed(0):0}%</span></div></div><Bar value={a.value} max={bsTotalAssets||1} color={a.color} height={5}/></div>)}
+            {[{label:"Bank Accounts",value:M.totalBank,color:"#34d399"},{label:"Receivables",value:M.ar.value,color:"#2dd4bf"},{label:"Inventory",value:inventory,color:"#a78bfa"}].map(a=><div key={a.label} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span><span style={{fontSize:11,color:"#737373"}}>{bsTotalAssets>0?(a.value/bsTotalAssets*100).toFixed(0):0}%</span></div></div><Bar value={a.value} max={bsTotalAssets||1} color={a.color} height={5}/></div>)}
           </Card>
           <Card style={{padding:16}}><div style={{fontSize:15,fontWeight:800,color:"#f0f0f0",marginBottom:14,fontFamily:"'JetBrains Mono',monospace"}}>Liabilities & Equity</div>
-            {[{label:"Accounts Payable",value:M.ap.value,color:"#f97316"},{label:"Commissions",value:M.comm.value,color:"#fbbf24"},{label:"Net Income",value:Math.max(0,bsRetained),color:"#34d399"}].map(a=><div key={a.label} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span><span style={{fontSize:11,color:"#737373"}}>{bsTotalLiabEquity>0?(a.value/bsTotalLiabEquity*100).toFixed(0):0}%</span></div></div><Bar value={a.value} max={bsTotalLiabEquity||1} color={a.color} height={5}/></div>)}
+            {[{label:"Accounts Payable",value:M.ap.value,color:"#f97316"},{label:"Other Current Liabilities",value:M.totalOtherCurrentLiab,color:"#fbbf24"},{label:"Net Income",value:Math.max(0,bsRetained),color:"#34d399"}].map(a=><div key={a.label} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span><span style={{fontSize:11,color:"#737373"}}>{bsTotalLiabEquity>0?(a.value/bsTotalLiabEquity*100).toFixed(0):0}%</span></div></div><Bar value={a.value} max={bsTotalLiabEquity||1} color={a.color} height={5}/></div>)}
           </Card>
         </div>
       </div>})()}
@@ -1695,7 +1736,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
           <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(140px,1fr))",gap:10,marginBottom:12}}>
             <div><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Date</label><DateInput type="date" value={manualForm.date} onChange={e=>setManualForm({...manualForm,date:e.target.value})} style={inputStyle}/></div>
             <div><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Description</label><input value={manualForm.description} onChange={e=>setManualForm({...manualForm,description:e.target.value})} placeholder="e.g. Smith System payment" style={inputStyle}/></div>
-            <div style={{position:"relative"}}><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Category</label><input value={manualForm.category} onChange={e=>{const cat=e.target.value;const newType=bankCategoryType(cat,['asset','liability','equity'].includes(manualForm.type)?manualForm.type:'expense');setManualForm({...manualForm,category:cat,type:newType});e.target.nextElementSibling&&(e.target.nextElementSibling.style.display='block')}} onFocus={e=>{e.target.nextElementSibling&&(e.target.nextElementSibling.style.display='block')}} onBlur={e=>{setTimeout(()=>{if(e.target.nextElementSibling)e.target.nextElementSibling.style.display='none'},150)}} placeholder="Type to search..." style={inputStyle} autoComplete="off"/><div style={{display:"none",position:"absolute",top:"100%",left:0,right:0,maxHeight:220,overflowY:"auto",background:"#111",border:"1px solid #333",borderRadius:6,zIndex:20,boxShadow:"0 8px 20px rgba(0,0,0,0.5)"}}>{categories.filter(c=>!manualForm.category||c.toLowerCase().includes(manualForm.category.toLowerCase())).map(c=><div key={c} onMouseDown={e=>{e.preventDefault();const newType=c.startsWith('Revenue')?'revenue':['asset','liability','equity'].includes(manualForm.type)?manualForm.type:'expense';setManualForm({...manualForm,category:c,type:newType});e.target.closest('div[style*="position"]').style.display='none'}} style={{padding:"6px 10px",fontSize:11,color:manualForm.category===c?"#14b8a6":"#a3a3a3",cursor:"pointer",borderBottom:"1px solid #1a1a1a"}} onMouseEnter={e=>{e.currentTarget.style.background="#1a1a1a"}} onMouseLeave={e=>{e.currentTarget.style.background="transparent"}}>{c}</div>)}</div></div>
+            <div style={{position:"relative"}}><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Category</label><input value={manualForm.category} onChange={e=>{const cat=e.target.value;const newType=bankCategoryType(cat,['asset','liability','equity'].includes(manualForm.type)?manualForm.type:'expense');setManualForm({...manualForm,category:cat,type:newType});e.target.nextElementSibling&&(e.target.nextElementSibling.style.display='block')}} onFocus={e=>{e.target.nextElementSibling&&(e.target.nextElementSibling.style.display='block')}} onBlur={e=>{setTimeout(()=>{if(e.target.nextElementSibling)e.target.nextElementSibling.style.display='none'},150)}} placeholder="Type to search..." style={inputStyle} autoComplete="off"/><div style={{display:"none",position:"absolute",top:"100%",left:0,right:0,maxHeight:220,overflowY:"auto",background:"#111",border:"1px solid #333",borderRadius:6,zIndex:20,boxShadow:"0 8px 20px rgba(0,0,0,0.5)"}}>{categories.filter(c=>!manualForm.category||c.toLowerCase().includes(manualForm.category.toLowerCase())).map(c=><div key={c} onMouseDown={e=>{e.preventDefault();const newType=bankCategoryType(c,['asset','liability','equity'].includes(manualForm.type)?manualForm.type:'expense');setManualForm({...manualForm,category:c,type:newType});e.target.closest('div[style*="position"]').style.display='none'}} style={{padding:"6px 10px",fontSize:11,color:manualForm.category===c?"#14b8a6":"#a3a3a3",cursor:"pointer",borderBottom:"1px solid #1a1a1a"}} onMouseEnter={e=>{e.currentTarget.style.background="#1a1a1a"}} onMouseLeave={e=>{e.currentTarget.style.background="transparent"}}>{c}</div>)}</div></div>
             <div><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Amount</label><input type="number" value={manualForm.amount} onChange={e=>setManualForm({...manualForm,amount:e.target.value})} placeholder="0.00" style={inputStyle}/></div>
             <div><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Type</label><select value={manualForm.type} onChange={e=>setManualForm({...manualForm,type:e.target.value})} style={inputStyle}><option value="expense">Expense (out)</option><option value="revenue">Revenue (in)</option><option value="asset">Asset</option><option value="liability">Liability</option><option value="equity">Equity</option></select></div>
             <div><label style={{fontSize:11,color:"#a3a3a3",display:"block",marginBottom:3}}>Account</label><select value={manualForm.account} onChange={e=>setManualForm({...manualForm,account:e.target.value})} style={inputStyle}>{allAccounts.map(a=><option key={a} value={a}>{a}</option>)}</select></div>
@@ -2224,6 +2265,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       </div>;
     })()}
     {tab==="ar"&&<div style={{display:"flex",flexDirection:"column",gap:16}}>
+      {_arMissingNote()}
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12}} className="resp-grid-4">
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>TOTAL AR</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(totalAR)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{unpaidJobCount} unpaid job{unpaidJobCount!==1?"s":""}</div></Card>
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>CURRENT</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.current)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAR>0?(arAging.current/totalAR*100).toFixed(0):0}%</div></Card>

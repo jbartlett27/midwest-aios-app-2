@@ -11,6 +11,7 @@ import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadine
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
 import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
+import { DISTRIBUTIONS_CATEGORY, PAYROLL_CATEGORY, jobIsInvoiced } from "./balanceSheet.js";
 import { openStaffLinks } from "./staffFiles.js";
 openStaffLinks();
 import { PasskeyButton, SecondStep, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
@@ -1439,6 +1440,8 @@ function bankTxnAcctKey(rec) {
 function bankCategoryType(category, fallback) {
   const c = String(category == null ? '' : category);
   if (BANK_LIABILITY_CATEGORIES.includes(c)) return 'liability';
+  if (c === DISTRIBUTIONS_CATEGORY) return 'equity';
+  if (c === PAYROLL_CATEGORY) return 'expense';
   if (/^Revenue/.test(c)) return 'revenue';
   if (c === 'asset') return 'asset';
   if (c === 'liability') return 'liability';
@@ -2267,7 +2270,15 @@ function MidwestAIOSInner() {
     db.deleteLineItem(id);
   };
   const forceDeleteLineItem = (id) => { setLineItems(p => p.filter(li => li.id !== id)); db.deleteLineItem(id); };
+  // Moving a job to Invoiced does not invoice its line items, and receivables count only jobs with something invoiced.
+  const _warnNotInvoiced = (id, u) => {
+    const j=jobs.find(x=>x.id===id);
+    if(!u||u.phase!=='Invoiced'||!j||j.phase==='Invoiced'||(u.paymentStatus||j.paymentStatus)==='paid')return;
+    if(jobIsInvoiced(j,getJobFinancials(id).totalInvoiced,readDocumentStatuses(jobs,customSops)))return;
+    setTimeout(()=>notify((j.name||id)+' has no invoiced line items yet, so receivables leave it out. Mark its items invoiced or issue its invoice.','error'),0);
+  };
   const updateJob = (id, u) => {
+    _warnNotInvoiced(id, u);
     setJobs(previous => {
       const old=previous.find(job=>job.id===id);if(!old)return previous;
       const requested=jobCloseOutPatch(old,u);const patch={};
