@@ -8,10 +8,10 @@ const M=[
  ['a busy service is asked again','src/session.js',"if (!(a.http >= 500) ||","if (true ||"],
  ['a passkey answer is sent once','src/session.js',"|| !REPEATABLE.includes(op)",""],
  ['a login another tab renewed is used','src/session.js',"if (!login || login.session !== session || login.until - EARLY_MS <= Date.now()) login","if (!login) login"],
- ['one history save per burst','src/App.jsx',"clearTimeout(trailTimers.current.get(jobId));\n",'\n'],
+ ['one history save per burst','src/App.jsx','trailTimers.current.set(jobId, setTimeout(() => _saveTrail(jobId), 400));','_saveTrail(jobId);'],
  ['a job reloaded in between keeps its history','src/App.jsx',"[...logs.filter(l=>!have.has(JSON.stringify(l))),...(j.auditTrail||[])]",'[...(j.auditTrail||[])]'],
  ['leaving the page saves it','src/App.jsx',"window.addEventListener('pagehide',now)",''],
- ['the crash screen signs out','src/App.jsx','forgetSession()}','void 0}'],
+ ['the crash screen signs out','src/App.jsx','forgetSession();','void 0;'],
  ['moving a job to Invoiced warns','src/App.jsx',"if(jobIsInvoiced(j,getJobFinancials(id).totalInvoiced,readDocumentStatuses(jobs,customSops)))return;",'return;'],
 ];
 if(process.argv.includes('--count')){console.log(M.length);process.exit()}
