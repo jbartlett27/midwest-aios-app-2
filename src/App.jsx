@@ -2141,6 +2141,10 @@ function MidwestAIOSInner() {
           try { d = JSON.parse(s.content || '{}'); } catch { continue; }
           if (!d || d.jobId !== jobId) continue;
           if (d.void === true) continue; // voided bills/credits stay on record for the audit trail but have no cost effect
+          // A bill for an item already priced on the project's line items (a backordered
+          // piece billed on its own invoice) stays on record for payment but adds no cost.
+          // Woodfield ES Chairs, reported by Maureen Dec 30 2026.
+          if (s.cat === 'StandaloneBill' && d.inLineItems === true) continue;
           const amt = Number(d.amount);
           if (!isFinite(amt) || amt <= 0) continue;
           if (s.cat === 'VendorCredit') creditSum += amt;
@@ -3829,7 +3833,7 @@ function JobDetail({job,ctx}){
         the "+ New Vendor Credit" / "+ New Vendor Bill" buttons. Each entry
         contributes to the cost adjustment that already flows through f.totalCost
         and f.margin above. */}
-    {(()=>{const adj=((ctx.customSops||[]).filter(s=>(s.cat==='VendorCredit'||s.cat==='StandaloneBill'))).map(s=>{let d={};try{d=JSON.parse(s.content||'{}')}catch{}return {_sopId:s.id,_cat:s.cat,...d}}).filter(x=>x.jobId===job.id&&x.void!==true);if(adj.length===0)return null;const creditTotal=adj.filter(a=>a._cat==='VendorCredit').reduce((s,a)=>s+(Number(a.amount)||0),0);const billTotal=adj.filter(a=>a._cat==='StandaloneBill').reduce((s,a)=>s+(Number(a.amount)||0),0);return <Card style={{marginBottom:24,padding:14,border:"1px solid rgba(45,212,191,0.15)"}}>
+    {(()=>{const adj=((ctx.customSops||[]).filter(s=>(s.cat==='VendorCredit'||s.cat==='StandaloneBill'))).map(s=>{let d={};try{d=JSON.parse(s.content||'{}')}catch{}return {_sopId:s.id,_cat:s.cat,...d}}).filter(x=>x.jobId===job.id&&x.void!==true);if(adj.length===0)return null;const creditTotal=adj.filter(a=>a._cat==='VendorCredit').reduce((s,a)=>s+(Number(a.amount)||0),0);const billTotal=adj.filter(a=>a._cat==='StandaloneBill'&&a.inLineItems!==true).reduce((s,a)=>s+(Number(a.amount)||0),0);return <Card style={{marginBottom:24,padding:14,border:"1px solid rgba(45,212,191,0.15)"}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10,flexWrap:"wrap",gap:8}}>
         <div style={{fontSize:13,fontWeight:700,color:"#2dd4bf"}}>Vendor Credits & Adjustments</div>
         <div style={{display:"flex",gap:14,fontSize:11,color:"#a3a3a3"}}>
@@ -3841,12 +3845,13 @@ function JobDetail({job,ctx}){
       <div style={{display:"flex",flexDirection:"column",gap:6}}>
         {adj.map(a=>{const isCred=a._cat==='VendorCredit';return <div key={a._sopId} style={{display:"flex",alignItems:"center",gap:10,padding:"8px 10px",background:"#0a0a0a",border:"1px solid "+(isCred?"rgba(52,211,153,0.18)":"rgba(249,115,22,0.18)"),borderRadius:8,flexWrap:"wrap"}}>
           <span style={{fontSize:10,fontWeight:700,color:isCred?"#34d399":"#f97316",letterSpacing:0.5,textTransform:"uppercase",padding:"2px 6px",background:isCred?"rgba(52,211,153,0.08)":"rgba(249,115,22,0.08)",borderRadius:4}}>{isCred?"CREDIT":"STANDALONE BILL"}</span>
+          {!isCred&&a.inLineItems===true&&<span title="This bill is for an item already on the project's line items, so it is not added to project cost again" style={{fontSize:10,fontWeight:700,color:"#a3a3a3",letterSpacing:0.5,textTransform:"uppercase",padding:"2px 6px",background:"rgba(255,255,255,0.05)",borderRadius:4}}>IN LINE ITEMS >> NOT ADDED</span>}
           <span style={{fontSize:13,color:"#e5e5e5",fontWeight:600}}>{a.vendorName||"Vendor"}</span>
           <span style={{fontSize:12,color:"#a3a3a3"}}>{a.creditDate||""}</span>
           {a.refNumber&&<span style={{fontSize:11,color:"#737373",fontFamily:"'JetBrains Mono',monospace"}}>{a.refNumber}</span>}
           {a.memo&&<span style={{fontSize:11,color:"#737373",flex:1,minWidth:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}} title={a.memo}>{a.memo}</span>}
           {a.fileUrl&&<a href={a.fileUrl} target="_blank" rel="noopener noreferrer" onClick={e=>e.stopPropagation()} style={{fontSize:11,color:"#a78bfa",textDecoration:"none",display:"inline-flex",alignItems:"center",gap:3,padding:"2px 8px",background:"#a78bfa10",border:"1px solid #a78bfa25",borderRadius:4}} title={a.fileName||'View attachment'}><I n="file" s={11} color="#a78bfa"/> File</a>}
-          <span style={{fontSize:14,fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:isCred?"#34d399":"#f97316",marginLeft:"auto"}}>{isCred?"-":"+"}{fmt(Number(a.amount)||0)}</span>
+          <span style={{fontSize:14,fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:isCred?"#34d399":a.inLineItems===true?"#737373":"#f97316",marginLeft:"auto",textDecoration:!isCred&&a.inLineItems===true?"line-through":"none"}}>{isCred?"-":"+"}{fmt(Number(a.amount)||0)}</span>
           {a.paid&&<Badge label="paid" color="#34d399"/>}
         </div>})}
       </div>
@@ -5422,10 +5427,10 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
           // selector should show 'No project' (__NONE__) rather than '-- Select
           // project --' so the user understands the bill's current attachment.
           const restoredJobId = (mode==='bill' && (!d.jobId || d.jobId==='')) ? '__NONE__' : (d.jobId||'');
-          setAdjustForm({vendorId:d.vendorId||'',jobId:restoredJobId,amount:String(d.amount||''),creditDate:d.creditDate||'',refNumber:d.refNumber||'',memo:d.memo||'',fileUrl:d.fileUrl||'',fileName:d.fileName||'',fileSize:Number(d.fileSize)||0,uploadDate:d.uploadDate||'',paid:d.paid===true,payDate:d.payDate||'',checkNum:d.checkNum||''});
+          setAdjustForm({vendorId:d.vendorId||'',jobId:restoredJobId,amount:String(d.amount||''),creditDate:d.creditDate||'',refNumber:d.refNumber||'',memo:d.memo||'',fileUrl:d.fileUrl||'',fileName:d.fileName||'',fileSize:Number(d.fileSize)||0,uploadDate:d.uploadDate||'',paid:d.paid===true,payDate:d.payDate||'',checkNum:d.checkNum||'',inLineItems:d.inLineItems===true});
         } else {
           setAdjustEdit(null);
-          setAdjustForm({vendorId:'',jobId:'',amount:'',creditDate:new Date().toISOString().split('T')[0],refNumber:'',memo:'',fileUrl:'',fileName:'',fileSize:0,uploadDate:'',paid:false,payDate:'',checkNum:''});
+          setAdjustForm({vendorId:'',jobId:'',amount:'',creditDate:new Date().toISOString().split('T')[0],refNumber:'',memo:'',fileUrl:'',fileName:'',fileSize:0,uploadDate:'',paid:false,payDate:'',checkNum:'',inLineItems:false});
         }
         setShowAdjustModal(true);
       };
@@ -5455,6 +5460,8 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
         paid:adjustForm.paid===true,
         payDate:adjustForm.paid===true?(adjustForm.payDate||new Date().toISOString().split('T')[0]):(adjustForm.payDate||''),
         checkNum:(adjustForm.checkNum||'').trim()};
+        // Bill for an item already on the project's line items: kept for payment, not added to project cost.
+        if(adjustMode==='bill'&&!isNoProject&&adjustForm.inLineItems===true)data.inLineItems=true;
         // Preserve createdAt and any void state if editing
         if(adjustEdit){
           const prior=(customSops||[]).find(s=>s.id===adjustEdit);
@@ -6491,6 +6498,10 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
                 {_d.appliedToBill&&<div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>{'Reserved for bill '+_d.appliedToBill+'. It is ticked for you when you pay that bill.'}</div>}
                 {_apps.map((a,i)=><div key={i} style={{fontSize:11,color:"#a3a3a3",marginTop:4,fontFamily:"'JetBrains Mono',monospace"}}>{(a.date||'')+' >> '+fmt(Number(a.amount)||0)+' to '+(Array.isArray(a.bills)?a.bills.join(', '):'')+(a.checkNum?' on check #'+a.checkNum:'')}</div>)}
               </div>})()}
+              {adjustMode==='bill'&&adjustForm.jobId&&adjustForm.jobId!=='__NONE__'&&<label className="sb-in-line-items" style={{display:"flex",alignItems:"flex-start",gap:8,cursor:"pointer",userSelect:"none",background:"#0a0a0a",borderRadius:10,padding:"12px 14px",border:"1px solid "+(adjustForm.inLineItems?"#f9731630":"rgba(255,255,255,0.06)")}}>
+                <input type="checkbox" checked={adjustForm.inLineItems===true} onChange={e=>setAdjustForm(p=>({...p,inLineItems:e.target.checked}))} style={{accentColor:"#f97316",width:16,height:16,cursor:"pointer",marginTop:2}}/>
+                <span><span style={{fontSize:13,fontWeight:700,color:adjustForm.inLineItems?"#f97316":"#a3a3a3",display:"block"}}>Already counted in this project's line items</span><span style={{fontSize:11,color:"#737373"}}>Keeps the bill for payment, but does not add it to project cost again. Use for a backordered item billed on its own invoice.</span></span>
+              </label>}
               {adjustMode==='bill'&&<div style={{background:"#0a0a0a",borderRadius:10,padding:"12px 14px",border:"1px solid "+(adjustForm.paid?"#34d39930":"rgba(255,255,255,0.06)")}}>
                 <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:adjustForm.paid||adjustForm.payDate||adjustForm.checkNum?10:0}}>
                   <span style={{fontSize:12,color:"#a3a3a3",fontWeight:600}}>Payment</span>
