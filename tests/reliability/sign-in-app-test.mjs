@@ -11,6 +11,7 @@ const M=[
  ['a working renewal ends the wait','src/session.js',"  pause = { until: 0, ms: 0, error: '' };\n  login =","  login ="],
  ['a tab with no session signs in again','src/session.js',"typeof u.session !== 'string' || !u.session","false"],
  ['the doors need a person','api/_staff.js','if (person) return person;','return person || {};'],
+ ['an AI check only looks','api/_staff.js',"if (person && person.role === 'ai')",'if (false)'],
  ['the public key is not a person','api/_staff.js',"if (!token || token === ANON) return { person: null };","if (!token) return { person: null };"],
  ['email is for staff','api/send-email.js',"if (!(await requireStaff(req, res))) return;",""],
  ['the bank link is for staff','api/plaid-link.js',"if (!(await requireStaff(req, res))) return;",""],
@@ -79,11 +80,12 @@ const S=require('./sign-in-bundle.cjs');
 {const res=()=>({code:0,body:null,h:{},setHeader(k,v){this.h[k]=v},status(c){this.code=c;return this},json(b){this.body=b;return this},end(){return this},write(){}});
  Object.assign(process.env,{RESEND_API_KEY:'x',ANTHROPIC_API_KEY:'x',STRIPE_SECRET_KEY:'x',PLAID_CLIENT_ID:'x',PLAID_SECRET:'x'});let outside=0,asked=[];
  const {ANON}=await load('api/_staff.js','staff.cjs');
- globalThis.fetch=async(url,o)=>{url=String(url);if(url.endsWith('/rpc/mw_me')){asked.push(o.headers.Authorization);return o.headers.Authorization==='Bearer good.staff.jwt'?json(200,{role:'office',id:'U'}):o.headers.Authorization==='Bearer dow.n.x'?json(503,{}):o.headers.Authorization.includes(ANON)?json(200,{role:'x'}):json(200,null)}outside++;return json(200,{content:[],id:'1'})};
+ globalThis.fetch=async(url,o)=>{url=String(url);if(url.endsWith('/rpc/mw_me')){asked.push(o.headers.Authorization);return o.headers.Authorization==='Bearer good.staff.jwt'?json(200,{role:'office',id:'U'}):o.headers.Authorization==='Bearer dow.n.x'?json(503,{}):o.headers.Authorization==='Bearer ai.check.jwt'?json(200,{role:'ai',kind:'ai',id:null,name:null}):o.headers.Authorization.includes(ANON)?json(200,{role:'x'}):json(200,null)}outside++;return json(200,{content:[],id:'1'})};
  for(const f of ['send-email','brain','ai-scan','stripe-pay','plaid-link','plaid-transactions','catalog']){const h=(await load('api/'+f+'.js','door.cjs'));delete require.cache[require.resolve('./door.cjs')];
   for(const auth of [undefined,'Bearer '+ANON,'Bearer some.other.login','nonsense']){outside=0;const r=res();await h.default({method:'POST',headers:auth?{authorization:auth}:{},body:{to:'a@b.co',subject:'s',html:'h',messages:[{role:'user',content:'hi'}],image_data:'x',action:'fetch'}},r);assert.deepEqual([r.code,r.body.code,r.h['x-mw-signin'],outside],[401,'signin','1',0],f+' answers signed-in people only')}
   const r=res();await h.default({method:'POST',headers:{authorization:'Bearer dow.n.x'},body:{}},r);assert.equal(r.code,503,f+' says so when it cannot check');
-  assert.ok(!('Access-Control-Allow-Origin' in r.h),f+' is not open to other sites');}
+  assert.ok(!('Access-Control-Allow-Origin' in r.h),f+' is not open to other sites');
+  outside=0;const v=res();await h.default({method:'POST',headers:{authorization:'Bearer ai.check.jwt'},body:{to:'a@b.co',subject:'s',html:'h',messages:[{role:'user',content:'hi'}],image_data:'x',action:'fetch'}},v);assert.deepEqual([v.code,v.body.code,outside],[403,'view_only',0],f+' does nothing for an AI check');}
  const mail=(await load('api/send-email.js','door.cjs'));outside=0;const okr=res();await mail.default({method:'POST',headers:{authorization:'Bearer good.staff.jwt'},body:{to:'a@b.co',subject:'s',html:'h'}},okr);assert.deepEqual([okr.code,outside],[200,1],'staff can send');
  const rem=await load('api/task-reminders.js','rem.cjs');const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());let auths=[],mails=[];
  globalThis.fetch=async(url,o)=>{url=String(url);if(url.endsWith('/rpc/mw_me'))return json(200,o.headers.Authorization==='Bearer good.staff.jwt'?{role:'admin'}:null);if(url.endsWith('/mw-auth')){assert.deepEqual(JSON.parse(o.body),{op:'server',oidc:'signed.by.vercel'});return json(200,{ok:true,token:{access_token:'server.login.jwt'}})}

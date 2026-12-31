@@ -22,6 +22,8 @@ export async function staffOf(req, fetcher = fetch) {
 }
 export async function requireStaff(req, res, fetcher = fetch) {
   const { person, down } = await staffOf(req, fetcher);
+  // The AI check looks at the app and changes nothing: no emails, payments, bank calls or paid AI work from it.
+  if (person && person.role === 'ai') { res.status(403).json({ ok: false, code: 'view_only', error: 'This is a view-only check. Nothing was sent or changed.' }); return null; }
   if (person) return person;
   if (down) { res.status(503).json({ ok: false, error: 'Midwest could not check your sign-in just now. Try again.' }); return null; }
   res.setHeader('x-mw-signin', '1');   // tells the app to renew its login and ask once more
