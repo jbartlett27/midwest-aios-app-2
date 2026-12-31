@@ -105,10 +105,8 @@ export function bsAccountLines(entries, raw, bookOf) {
 // Live bank balances: a money market account feeds its own line, every other deposit account the checking line.
 export const bsIsMoneyMarket = (a) => /money\s*market/i.test(String((a && a.subtype) || '') + ' ' + String((a && a.name) || ''));
 
-// A job counts as invoiced once a line item is invoiced, or its invoice document has moved past new.
-export function jobIsInvoiced(job, totalInvoiced, statuses) {
-  if ((totalInvoiced || 0) > 0) return true;
-  const tail = (s) => String(s || '').replace(/[^A-Z0-9]/gi, '').slice(-4).toUpperCase();
-  const raw = (statuses || {})['INV-' + tail(job.id) + '-' + tail(job.customer)], st = raw && typeof raw === 'object' ? raw.status : raw;
-  return !!st && st !== 'new';
+// Whether receivables can see this job: an invoice on file, or a line item with an invoiced quantity. The same two things
+// openInvoiceRows (App.jsx) starts from.
+export function jobIsInvoiced(jobId, lineItems, records) {
+  return (records || []).some((r) => r.jobId === jobId) || (lineItems || []).some((i) => i.jobId === jobId && Number(i.qtyInvoiced) > 0);
 }

@@ -19,7 +19,7 @@ const MUTANTS = [
   ['App3.jsx', "sum([cash,cashMm,cashHand])", 'sum([cash])'],
   ['App3.jsx', "keys.forEach(k=>delete next[k])", 'delete next[key]'],
   ['App3.jsx', "key=bsKeyFor(e.kind,n);", "key=e.kind+':'+n;"],
-  ['App3.jsx', "filter(x=>!_jobInvoiced(x.job,x.f))", 'filter(x=>false)'],
+  ['App3.jsx', "&&!jobIsInvoiced(j.id,lineItems,_arRecords))", '&&false)'],
   ['App3.jsx', "'Owner Investment',DISTRIBUTIONS_CATEGORY,", "'Owner Investment',"],
   ['App2.jsx', "if(k==='commissions'&&!(b&&b.applies&&b.amount))return;", ''],
   ['App.jsx', "if (c === DISTRIBUTIONS_CATEGORY) return 'equity';", ''],
@@ -94,7 +94,7 @@ const sops = [
 ];
 const writes = [], notes = [];
 const props = {
-  jobs, lineItems: [], vendors: [], customers: [{id: 'C1', name: 'School'}], reps: [{id: 'S1', name: 'Rep One', commissionRate: 0.05}],
+  jobs, lineItems: [{id: 'L1', jobId: 'JOB-1', description: 'Chairs', qtyOrdered: 1, qtyReceived: 1, qtyInvoiced: 1, unitPrice: 5000, unitCost: 0, invoiceDate: day}], vendors: [], customers: [{id: 'C1', name: 'School'}], reps: [{id: 'S1', name: 'Rep One', commissionRate: 0.05}],
   getJobItems: () => [], getJobFinancials: (id) => ({totalRevenue: 5000, totalCost: 2000, margin: 60, totalOrdered: 0, totalReceived: 0, totalInvoiced: id === 'JOB-1' ? 1 : 0}), _commissionFor: () => 150,
   _bankTxnHash: () => '', notify: (...a) => notes.push(a), triggerPrint() {}, dateFilter: 'all', jobNum: () => 1, jobReportDate: (j) => j.createdDate, customSops: sops, addSop(s) { writes.push(s); }, deleteSop(s) { writes.push(s); },
   setPage() {}, setSelectedJob() {}, setGlobalSearch() {}, currentUser: {name: 'Tester', role: 'admin'}, userRole: 'admin', confirm: async () => true, setJobs() {}, updateRep() {}, addRep() {}, deleteRep() {}, db: globalThis.__db,

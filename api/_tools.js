@@ -49,6 +49,7 @@ async function costAdjustments() {
   for (const row of (data || [])) {
     let d = null; try { d = JSON.parse(row.content || '{}'); } catch { continue; }
     if (!d || !d.jobId) continue;
+    if (row.cat === 'StandaloneBill' && d.inLineItems === true) continue; // already priced on the job's line items
     const amt = Number(d.amount); if (!isFinite(amt) || amt <= 0) continue;
     if (!map[d.jobId]) map[d.jobId] = { bills: 0, credits: 0 };
     if (row.cat === 'StandaloneBill') map[d.jobId].bills += amt; else map[d.jobId].credits += amt;

@@ -12,7 +12,7 @@ const M=[
  ['a job reloaded in between keeps its history','src/App.jsx',"[...logs.filter(l=>!have.has(JSON.stringify(l))),...(j.auditTrail||[])]",'[...(j.auditTrail||[])]'],
  ['leaving the page saves it','src/App.jsx',"window.addEventListener('pagehide',now)",''],
  ['the crash screen signs out','src/App.jsx','forgetSession();','void 0;'],
- ['moving a job to Invoiced warns','src/App.jsx',"if(jobIsInvoiced(j,getJobFinancials(id).totalInvoiced,readDocumentStatuses(jobs,customSops)))return;",'return;'],
+ ['moving a job to Invoiced warns','src/App.jsx',"if(jobIsInvoiced(id,lineItems,parseInvoiceRecords(customSops)))return;",'return;'],
 ];
 if(process.argv.includes('--count')){console.log(M.length);process.exit()}
 const mi=process.argv.indexOf('--mutant'),mutant=mi>0?M[Number(process.argv[mi+1])]:null;
@@ -37,20 +37,21 @@ globalThis.fetch=async()=>json(200,{ok:true});
  shared.setItem('mw_login',JSON.stringify({jwt:jwt(6),session:'s4',until:Date.now()+3600000}));assert.equal(await a.run(S=>S.freshLogin()),jwt(6));assert.equal(n,0,'the login another tab renewed is used, not a third one');}
 {const {S}=tab();let n=0;const down=json(503,{ok:false,code:'down',error:'Sign-in could not finish just now. Try again.'});
  globalThis.fetch=async()=>++n===1?down:json(200,{ok:true,user:{id:'M'}});assert.equal((await S.authCall('password',{})).ok,true);assert.equal(n,2,'asked once more');
- n=0;globalThis.fetch=async()=>{n++;return down};assert.match((await S.authCall('session',{})).error,/could not finish/);assert.equal(n,2,'and no more than that');
+ n=0;globalThis.fetch=async()=>{n++;return down};assert.match((await S.authCall('password',{})).error,/could not finish/);assert.equal(n,2,'and no more than that');
+ n=0;await S.authCall('session',{});assert.equal(n,1,'renewing a session keeps to its own waits');
  n=0;await S.authCall('login_finish',{});await S.authCall('register_finish',{});assert.equal(n,2,'a passkey answer is never repeated');
  n=0;globalThis.fetch=async()=>{n++;return json(401,{ok:false,code:'wrong'})};await S.authCall('password',{});assert.equal(n,1,'a wrong password is not tried twice');}
 // The app's own updaters, cut out of the source.
 {const app=read('src/App.jsx'),cut=(a,b)=>{const i=app.indexOf(a),j=app.indexOf(b,i);assert.ok(i>0&&j>i,a);return app.slice(i,j)};
- let jobs=[{id:'J',name:'School',phase:'In Progress',paymentStatus:'unpaid',auditTrail:[]}],items=Array.from({length:30},(_,i)=>({id:'L'+i,jobId:'J',qtyInvoiced:0})),saves=[],notes=[],invoiced=0,refs=[],leave={};
+ let jobs=[{id:'J',name:'School',phase:'In Progress',paymentStatus:'unpaid',auditTrail:[]}],items=Array.from({length:30},(_,i)=>({id:'L'+i,jobId:'J',qtyInvoiced:0})),saves=[],notes=[],lines=[],filed=[],refs=[],leave={};
  const f=new Function('useRef','useEffect','window','jobs','setJobs','setLineItems','db','notify',cut('  const trailTimers','  let _liSeq=0;')+'return updateLineItem')(v=>refs[refs.push({current:v})-1],g=>g(),{addEventListener:(n,g)=>{leave[n]=g},removeEventListener(){}},jobs,g=>{jobs=g(jobs);refs[2].current=jobs},g=>{items=g(items)},{saveLineItem(){},patchJob:async(id,p)=>{saves.push([id,p]);return {ok:true}}},(...x)=>notes.push(x));
  items.slice().forEach(i=>f(i.id,{qtyInvoiced:1}));await new Promise(r=>wait(r,650));
  assert.equal(saves.length,1,'thirty line items, one history save');assert.equal(saves[0][1].auditTrail.length,30,'with every change in it');assert.equal(jobs[0].auditTrail.length,30);
  saves.length=0;f('L0',{qtyInvoiced:2});await new Promise(r=>wait(r,20));jobs=[{...jobs[0],auditTrail:[{type:'edit',from:'server'}]}];refs[2].current=jobs;await new Promise(r=>wait(r,500));assert.deepEqual([saves.length,saves[0][1].auditTrail.length],[1,2],'a job reloaded in between keeps both');
  saves.length=0;f('L1',{qtyInvoiced:2});await new Promise(r=>wait(r,20));leave.pagehide&&leave.pagehide();assert.equal(saves.length,1,'leaving the page saves what waits');await new Promise(r=>wait(r,450));assert.equal(saves.length,1);
  assert.match(app,/onClick=\{\(\)=>\{[^}]*forgetSession\(\)/,'the crash screen clears the shared sign-in');
- await import('../../src/balanceSheet.js').then(async({jobIsInvoiced})=>{const warn=new Function('jobs','jobIsInvoiced','getJobFinancials','readDocumentStatuses','customSops','notify',cut('  const _warnNotInvoiced','  const updateJob = ')+'return _warnNotInvoiced')(jobs,jobIsInvoiced,()=>({totalInvoiced:invoiced}),()=>({}),[],(...x)=>notes.push(x));
+ await import('../../src/balanceSheet.js').then(async({jobIsInvoiced})=>{const warn=new Function('jobs','jobIsInvoiced','lineItems','parseInvoiceRecords','customSops','notify',cut('  const _warnNotInvoiced','  const updateJob = ')+'return _warnNotInvoiced')(jobs,jobIsInvoiced,lines,()=>filed,[],(...x)=>notes.push(x));
   warn('J',{phase:'Invoiced'});await new Promise(r=>wait(r,5));assert.match(notes[0][0],/School has no invoiced line items/);notes.length=0;
-  invoiced=1;warn('J',{phase:'Invoiced'});invoiced=0;warn('J',{phase:'Complete'});warn('J',{phase:'Invoiced',paymentStatus:'paid'});await new Promise(r=>wait(r,5));assert.deepEqual(notes,[],'only when receivables would miss it');});
+  lines.push({jobId:'J',qtyInvoiced:1});warn('J',{phase:'Invoiced'});lines.length=0;filed.push({jobId:'J'});warn('J',{phase:'Invoiced'});filed.length=0;warn('J',{phase:'Complete'});warn('J',{phase:'Invoiced',paymentStatus:'paid'});await new Promise(r=>wait(r,5));assert.deepEqual(notes,[],'only when receivables would miss it');});
  assert.equal(jobs.length,1);}
 console.log('PASS one sign-in across tabs, a second try, one history save per burst and the Invoiced warning');process.exit(0);

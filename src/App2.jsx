@@ -19,11 +19,23 @@ import { StaffFile } from './StaffFile.jsx';
 import { ResetPasskey } from './passkeys.jsx';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
-import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, invoiceAmount, isSalesRep, isoDay, openLink, parseInvoiceRecords, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
+import { AnimNum, AnimatedNumber, Badge, Bar, Btn, CUSTOMER_TYPES, Card, Check, CheckMinus, DEFAULT_SOPS, Dashboard, DocumentsPage, Header, I, LINK_KINDS, LinkChips, LinkPicker, LinkedItemsPanel, bankCategoryType, bankTxnFingerprint, commissionEarned, commissionEarnedDate, commissionQuarterLabel, commissionQuarterOf, customerTypeOptions, fmt, fmtN, getLinks, getProspectList, getRoles, inputStyle, invoiceAmount, isSalesRep, isoDay, openInvoiceRows, openLink, parseInvoiceRecords, parseLocalDate, pct, resolveLinkNames, shipKey, statusColor } from "./App.jsx";
 import { PlannerBookingCard, PlannerLinkBar, PlannerVendorCard } from "./plannerSettings.jsx";
 import { openAttachment as openPlannerFile, kindOf as plannerFileKind, KIND_LABEL as PLANNER_FILE_KIND, sizeLabel as plannerFileSize } from "./planner/attachments.js";   // Furniture Planner customer files (floor plans, photos)
 import { vendorPurchaseHistory, vendorUsage } from "./vendorHistory.js";   // company purchase history with each vendor   // Furniture Planner booking (/plan)
 import { FinancialsPage, parseVendorBills, billStatus, billTotal, billPaidTotal, billBalance } from "./App3.jsx";
+// Every unpaid customer invoice as the Invoices tab reads it, aged from its own due date. The day a job
+// was created says nothing about its invoice (Maureen, Dec 31 2026: the Brain listed invoices as overdue
+// before they were due). unaged = jobs still marked unpaid whose invoice has no date, or whose
+// invoices all read as paid; they are named, never given a made-up age.
+function brainInvoiceAging(jobs,lineItems,customSops,now){
+  const d=now||new Date();const today=isoDay(d.getFullYear(),d.getMonth(),d.getDate());const t0=parseLocalDate(today).getTime();
+  const all=openInvoiceRows(jobs,lineItems,customSops,readDocumentStatuses(jobs,customSops),today);
+  const open=all.filter(r=>r.dueDate).map(r=>({...r,daysOverdue:Math.round((t0-parseLocalDate(r.dueDate).getTime())/86400000)})).sort((a,b)=>b.daysOverdue-a.daysOverdue||String(a.invoiceNum).localeCompare(String(b.invoiceNum)));
+  const aged=new Set(open.map(r=>r.job.id)),undated=new Set(all.filter(r=>!r.dueDate).map(r=>r.job.id)),invoiced=new Set(lineItems.filter(i=>Number(i.qtyInvoiced)>0).map(i=>i.jobId));
+  const unaged=jobs.filter(j=>j.paymentStatus!=='paid'&&(undated.has(j.id)||(invoiced.has(j.id)&&!aged.has(j.id)))).map(job=>({job,reason:undated.has(job.id)?'no invoice date on file':'its invoices on file read as paid, but the job is still marked '+(job.paymentStatus||'unpaid')}));
+  return {today,open,overdue:open.filter(r=>r.daysOverdue>0),unaged};
+}
 // ===============================================================
 // COMMISSIONS -- Editable Reps + PDF Export
 // ===============================================================
@@ -2042,7 +2054,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     {name:"create_vendor_credit",description:"Create a new vendor credit attached to a project. Credits reduce the project's cost and lift margin. Use when a vendor issues a credit memo (e.g. Marco Group credited $1,245.94 for damaged goods on Sandburg MS).",input_schema:{type:"object",properties:{vendor_name:{type:"string",description:"Vendor name (partial match)"},job_id:{type:"string",description:"Job ID or name keywords"},amount:{type:"number",description:"Credit amount in dollars"},credit_date:{type:"string",description:"YYYY-MM-DD (defaults to today)"},ref_number:{type:"string",description:"Vendor credit memo number / reference"},memo:{type:"string",description:"Notes about the credit"},file_url:{type:"string",description:"Optional URL of the credit memo PDF to attach"}},required:["vendor_name","job_id","amount"]}},
     {name:"record_bill_against_po",description:"Enter/record a vendor bill AGAINST an existing purchase order -- the PO-tied bill flow, identical to opening the PO's bill in Documents >> Vendor Bills and entering it. This ATTACHES the bill to the project: the amount reconciles against the cost already on the job's line items instead of adding new cost. ALWAYS PREFER this over create_standalone_bill when the job has a PO for that vendor. Calling it again on an existing bill UPDATES it in place -- e.g. to add the vendor invoice number or correct dates after creation. Use when user says 'enter the Doane Keyes invoice against the PO', 'record bill 771566 on PO-6289-SUKI', 'attach this vendor invoice to the job', 'enter this bill on the project'.",input_schema:{type:"object",properties:{po_doc_num:{type:"string",description:"The PO doc number (e.g. PO-6289-SUKI). If unknown, provide job_id and vendor_name instead."},job_id:{type:"string",description:"Job ID or name keywords -- used with vendor_name to find the PO when po_doc_num is not given"},vendor_name:{type:"string",description:"Vendor name (partial match) -- used with job_id to find the PO"},vendor_invoice_num:{type:"string",description:"The vendor's invoice number to record on the bill"},bill_date:{type:"string",description:"Bill date YYYY-MM-DD (sets the bill date override)"},due_date:{type:"string",description:"Due date YYYY-MM-DD (defaults to bill date + 30 days)"},memo:{type:"string",description:"Optional memo"}}}},
     {name:"create_standalone_bill",description:"Create a standalone vendor bill not tied to a PO. ONLY for charges with no purchase order behind them (one-off vendor charges, freight that arrived without a PO, rebill scenarios). IMPORTANT: standalone bills ADD cost on top of the job's line items. If the job has a PO for this vendor the call is BLOCKED and you must use record_bill_against_po instead (second/third invoices from the same vendor belong on the PO bill, not as standalone). Pass force_standalone: true only for a genuine extra charge with no PO behind it.",input_schema:{type:"object",properties:{vendor_name:{type:"string"},job_id:{type:"string"},amount:{type:"number"},bill_date:{type:"string",description:"YYYY-MM-DD (defaults to today)"},ref_number:{type:"string",description:"Vendor invoice number"},memo:{type:"string"},file_url:{type:"string",description:"Optional URL of the bill PDF to attach"},force_standalone:{type:"boolean",description:"Set true ONLY after confirming this is a true extra charge not covered by any PO on the job -- overrides the duplicate-cost guard"}},required:["vendor_name","job_id","amount"]}},
-    {name:"update_vendor_credit",description:"Update an existing vendor credit or standalone bill record. Match by sop_id (VC-xxx or SB-xxx) or by vendor + job + approximate amount. Fields: amount, ref_number, memo, credit_date, paid status.",input_schema:{type:"object",properties:{sop_id:{type:"string",description:"The credit/bill SOP id (VC-xxxxxx or SB-xxxxxx)"},vendor_name:{type:"string",description:"Vendor name for disambiguation when sop_id is unknown"},job_id:{type:"string",description:"Job for disambiguation"},updates:{type:"object",properties:{amount:{type:"number"},ref_number:{type:"string"},memo:{type:"string"},credit_date:{type:"string"},paid:{type:"boolean"},pay_date:{type:"string"},check_num:{type:"string"}}}},required:["updates"]}},
+    {name:"update_vendor_credit",description:"Update an existing vendor credit or standalone bill record. Match by sop_id (VC-xxx or SB-xxx) or by vendor + job + approximate amount. Fields: amount, ref_number, memo, credit_date, paid status, in_line_items. Set in_line_items true on a standalone bill for an item already priced on the job's line items (for example a backordered piece billed on its own invoice): the bill stays for payment but no longer adds to job cost. Prefer this over deleting such a bill.",input_schema:{type:"object",properties:{sop_id:{type:"string",description:"The credit/bill SOP id (VC-xxxxxx or SB-xxxxxx)"},vendor_name:{type:"string",description:"Vendor name for disambiguation when sop_id is unknown"},job_id:{type:"string",description:"Job for disambiguation"},updates:{type:"object",properties:{amount:{type:"number"},ref_number:{type:"string"},memo:{type:"string"},credit_date:{type:"string"},paid:{type:"boolean"},pay_date:{type:"string"},check_num:{type:"string"},in_line_items:{type:"boolean",description:"Standalone bills only: true = already counted in the job's line items, so not added to job cost"}}}},required:["updates"]}},
     {name:"delete_vendor_credit",description:"Delete a vendor credit or standalone bill record. Permanent. Match by sop_id, or by vendor + job + amount. The underlying job/PO/line items are untouched.",input_schema:{type:"object",properties:{sop_id:{type:"string",description:"The credit/bill SOP id"},vendor_name:{type:"string"},job_id:{type:"string"},amount:{type:"number",description:"Used with vendor+job to disambiguate"}}}},
     {name:"list_vendor_credits",description:"List vendor credits and standalone bills with filters. Returns a markdown table. Use when user says 'show me all open credits', 'list Marco credits', 'what credits do we have on the Sandburg job'.",input_schema:{type:"object",properties:{vendor_name:{type:"string"},job_id:{type:"string"},kind:{type:"string",description:"'credit' | 'standalone_bill' | 'all' (default all)"},applied_status:{type:"string",description:"'applied' to show only credits applied to a specific bill, 'unapplied' for unapplied, 'all' for both (default all)"},limit:{type:"number"}}}},
     {name:"apply_credit_to_bill",description:"Reserve an open vendor credit for one of the same vendor's bills. Reserving does not pay anything by itself: when that bill is paid in Documents >> Vendor Bills (tick the bill, then Print Batch Check or Mark Paid, or the bill's Pay button) the Apply Credits window opens with this credit already ticked, the check is written for the bill less the credit, and the credit prints on the check stub next to the invoice. Any open credit can also just be ticked in that window at payment time without reserving it first. Use when user says 'apply the Marco credit to BILL-XXXX'.",input_schema:{type:"object",properties:{credit_sop_id:{type:"string",description:"The VC-xxxxxx SOP id of the credit"},bill_doc_num:{type:"string",description:"The bill to link the credit to"}},required:["credit_sop_id","bill_doc_num"]}},
@@ -2064,8 +2076,8 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
     {name:"mark_all_invoiced_for_job",description:"Set qtyInvoiced = qtyOrdered on every line item for a job. The programmatic equivalent of the 'Mark All Invoiced' button in the invoice preview. Use after generating a full or advance invoice to record that the customer has been billed for all items. Use when user says 'mark everything invoiced on Sandburg', 'we billed them in full'.",input_schema:{type:"object",properties:{job_id:{type:"string"}},required:["job_id"]}},
     {name:"send_invoice_email",description:"Draft an email to the customer with the invoice information. The email is staged in the Brain's pending email panel for the user to review, edit, and send (not sent automatically). Use when user says 'email the Sandburg invoice', 'send the invoice to the Pewaukee contact'. The draft prefills to the customer's on-file email and pulls the invoice docNum + total into the subject/body.",input_schema:{type:"object",properties:{job_id:{type:"string",description:"Job ID or name keywords"},custom_message:{type:"string",description:"Optional additional message to include in the email body"},from_email:{type:"string",description:"Sender email address (e.g. mwelter@mwfurnishings.com)"}},required:["job_id"]}},
     {name:"record_payment",description:"Log a customer payment against a job's invoice. Sets job.paymentStatus and records payment metadata (date, amount, method, ref). Use when user says 'log $5,000 payment on Sandburg via check 8421', 'mark Pewaukee paid in full'. If amount equals or exceeds invoiced total, sets status to paid; otherwise partial.",input_schema:{type:"object",properties:{job_id:{type:"string"},amount:{type:"number",description:"Payment amount in dollars"},pay_date:{type:"string",description:"YYYY-MM-DD (defaults to today)"},method:{type:"string",description:"check | ach | wire | card | cash"},reference:{type:"string",description:"Check number, transaction ID, etc."},memo:{type:"string"}},required:["job_id","amount"]}},
-    {name:"find_overdue_invoices",description:"Find customer invoices that are past their payment terms. Returns aging buckets (1-30, 31-60, 60+ days overdue) with total outstanding per bucket. Use when user says 'show me overdue invoices', 'who owes us money', 'aging report'. Only considers jobs with hasInvoiced (qtyInvoiced > 0) and paymentStatus != 'paid'.",input_schema:{type:"object",properties:{customer_name:{type:"string",description:"Optional customer name filter"},min_days_overdue:{type:"number",description:"Only show invoices overdue by at least this many days"}}}},
-    {name:"generate_payment_reminder_email",description:"Draft a warm-but-firm payment reminder email for an overdue invoice. Stages the draft in the Brain's pending email panel for the user to review and send. Use when user says 'draft a reminder for the Pewaukee overdue invoice', 'send a payment reminder to Hopewell Valley'. Pulls customer contact, terms, amount owed, days overdue automatically.",input_schema:{type:"object",properties:{job_id:{type:"string",description:"Job ID or name keywords"},tone:{type:"string",description:"warm (default) | firm | final"},from_email:{type:"string"}},required:["job_id"]}}
+    {name:"find_overdue_invoices",description:"Find customer invoices that are past their payment terms. Returns aging buckets (1-30, 31-60, 60+ days overdue) with total outstanding per bucket. Use when user says 'show me overdue invoices', 'who owes us money', 'aging report'. Each invoice is aged from its own due date, less payments on file; invoices not due yet are never listed as overdue. Give the invoice numbers, dates and days exactly as returned, and pass on the not-aged list.",input_schema:{type:"object",properties:{customer_name:{type:"string",description:"Optional customer name filter"},min_days_overdue:{type:"number",description:"Only show invoices overdue by at least this many days"}}}},
+    {name:"generate_payment_reminder_email",description:"Draft a warm-but-firm payment reminder email for an overdue invoice. Stages the draft in the Brain's pending email panel for the user to review and send. Use when user says 'draft a reminder for the Pewaukee overdue invoice', 'send a payment reminder to Hopewell Valley'. Pulls customer contact, terms, and the oldest unpaid invoice's number, balance, due date and days overdue automatically. Firm and final notices are refused for an invoice that is not past due.",input_schema:{type:"object",properties:{job_id:{type:"string",description:"Job ID or name keywords"},tone:{type:"string",description:"warm (default) | firm | final"},from_email:{type:"string"}},required:["job_id"]}}
   ];
 
 
@@ -2594,9 +2606,8 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
       if(toolName==="detect_anomalies"){
         const findings=[];const focus=(input.focus||"all").toLowerCase();
         if(focus==="all"||focus==="payments"){
-          const unpaid=jobs.filter(j=>{if(j.paymentStatus==="paid")return false;const items=getJobItems(j.id);return items.some(i=>i.qtyInvoiced>0)});
-          const overdue=unpaid.filter(j=>{const days=j.terms?.includes("15")?15:j.terms?.includes("Receipt")?0:30;const due=new Date(j.createdDate);due.setDate(due.getDate()+days);return new Date()>due});
-          if(overdue.length>0)findings.push({severity:"HIGH",area:"Payments",detail:overdue.length+" overdue invoices totaling $"+Math.round(overdue.reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0)).toLocaleString()});
+          const {overdue}=brainInvoiceAging(jobs,lineItems,customSops);
+          if(overdue.length>0)findings.push({severity:"HIGH",area:"Payments",detail:overdue.length+" overdue invoices totaling $"+Math.round(overdue.reduce((s,r)=>s+r.open,0)).toLocaleString()});
         }
         if(focus==="all"||focus==="deliveries"){
           const stalled=jobs.filter(j=>{const items=getJobItems(j.id);return j.phase==="Ordered"&&items.length>0&&items.every(i=>i.qtyReceived===0)&&new Date()-new Date(j.createdDate)>14*86400000});
@@ -2639,9 +2650,9 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
       if(toolName==="workflow_trigger"){
         const w=(input.workflow||"").toLowerCase();const results=[];
         if(w.includes("overdue")&&(w.includes("email")||w.includes("remind")||w.includes("collect"))){
-          const oj=jobs.filter(j=>{if(j.paymentStatus==="paid")return false;const items=getJobItems(j.id);if(!items.some(i=>i.qtyInvoiced>0))return false;const days=j.terms?.includes("15")?15:j.terms?.includes("Receipt")?0:30;const due=new Date(j.createdDate);due.setDate(due.getDate()+days);return new Date()>due});
-          results.push("Found "+oj.length+" overdue jobs:");
-          oj.forEach(j=>{const c=customers.find(c2=>c2.id===j.customer);results.push("- "+j.name+" ("+(c?.name||"")+": $"+Math.round(getJobFinancials(j.id).totalRevenue).toLocaleString()+")")});
+          const {overdue:oi}=brainInvoiceAging(jobs,lineItems,customSops);
+          results.push("Found "+oi.length+" overdue invoices:");
+          oi.forEach(r=>{const c=customers.find(c2=>c2.id===r.job.customer);results.push("- #"+r.invoiceNum+" "+r.job.name+" ("+(c?.name||"")+": $"+r.open.toFixed(2)+", due "+r.dueDate+", "+r.daysOverdue+" days past due)")});
         } else if(w.includes("uninvoiced")||w.includes("not yet invoiced")||(w.includes("received")&&w.includes("invoice"))){
           const ui=lineItems.filter(i=>i.qtyReceived>i.qtyInvoiced);const byJob={};
           ui.forEach(i=>{const j=jobs.find(j2=>j2.id===i.jobId);byJob[j?.name||i.jobId]=(byJob[j?.name||i.jobId]||[]);byJob[j?.name||i.jobId].push(i)});
@@ -2666,10 +2677,8 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
       if(toolName==="predictive_flag"){
         const flags=[];const f2=(input.focus||"all").toLowerCase();
         if(f2.includes("payment")||f2==="all"){
-          jobs.filter(j=>j.paymentStatus!=="paid"&&getJobItems(j.id).some(i=>i.qtyInvoiced>0)).forEach(j=>{
-            const days=Math.round((new Date()-new Date(j.createdDate))/86400000);
-            if(days>45)flags.push({risk:"HIGH",type:"Payment",detail:j.name+": $"+Math.round(getJobFinancials(j.id).totalRevenue).toLocaleString()+" unpaid "+days+" days"});
-            else if(days>30)flags.push({risk:"MEDIUM",type:"Payment",detail:j.name+": approaching overdue at "+days+" days"});
+          brainInvoiceAging(jobs,lineItems,customSops).overdue.forEach(r=>{
+            flags.push({risk:r.daysOverdue>15?"HIGH":"MEDIUM",type:"Payment",detail:r.job.name+": invoice #"+r.invoiceNum+", $"+r.open.toFixed(2)+" is "+r.daysOverdue+" days past due"});
           });
         }
         if(f2.includes("delivery")||f2==="all"){
@@ -3993,6 +4002,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         if (typeof u.paid === 'boolean') d.paid = u.paid;
         if (typeof u.pay_date === 'string') d.payDate = u.pay_date;
         if (typeof u.check_num === 'string') d.checkNum = u.check_num;
+        if (typeof u.in_line_items === 'boolean' && sop.cat === 'StandaloneBill') { if (u.in_line_items) d.inLineItems = true; else delete d.inLineItems; }
         addSop({...sop, content: JSON.stringify(d)});
         return {success: true, message: 'Updated '+sop.id+': '+Object.keys(u).join(', ')};
       }
@@ -4274,16 +4284,9 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           isFull: !!full
         };
       };
-      const _invoiceTermsDays = (job) => {
-        const t = (job.terms||'Net 30').toLowerCase();
-        if (t.includes('15')) return 15;
-        if (t.includes('receipt') || t.includes('cod')) return 0;
-        if (t.includes('60')) return 60;
-        if (t.includes('45')) return 45;
-        return 30;
-      };
       if (toolName === 'list_invoices') {
         const ds = _getDocStatusesBrain();
+        const aging = brainInvoiceAging(jobs, lineItems, customSops);
         let rows = jobs.map(job => {
           const items = getJobItems(job.id);
           if (items.length === 0) return null;
@@ -4294,10 +4297,10 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           const docNum = _stableNumBrain('INV-', job.id, job.customer);
           const docStatus = ds[docNum] || 'new';
           const customer = customers.find(c => c.id === job.customer);
-          const days = _invoiceTermsDays(job);
-          const created = new Date(job.createdDate||new Date());
-          const due = new Date(created.getTime() + days*86400000);
-          const overdue = hasInvoiced && job.paymentStatus !== 'paid' && Date.now() > due.getTime();
+          // The job's oldest unpaid invoice decides; open rows come most overdue first.
+          const oldest = aging.open.find(r => r.job.id === job.id);
+          const due = oldest ? oldest.dueDate : '';
+          const overdue = !!oldest && oldest.daysOverdue > 0;
           return { job, items, docNum, docStatus, customer, fullTotal, invoicedTotal, isFullyInvoiced, hasInvoiced, overdue, due, paymentStatus: job.paymentStatus||'unpaid', terms: job.terms||'Net 30' };
         }).filter(Boolean);
         if (input.customer_name) { const q = input.customer_name.toLowerCase(); rows = rows.filter(r => (r.customer?.name||'').toLowerCase().includes(q)); }
@@ -4316,7 +4319,7 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         let msg = '**'+rows.length+' invoice'+(rows.length===1?'':'s')+' (status='+status+')**\n\nUnpaid total in this view: $'+totalUnpaid.toFixed(2)+'\n\n';
         msg += '| # | INV | Customer | Job | Invoiced | Order Total | Doc Status | Payment | Terms | Overdue |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n';
         rows.slice(0,limit).forEach((r,i) => {
-          msg += '| '+(i+1)+' | '+r.docNum+' | '+(r.customer?.name||'--')+' | '+r.job.name+' | $'+r.invoicedTotal.toFixed(2)+' | $'+r.fullTotal.toFixed(2)+' | '+r.docStatus+' | '+r.paymentStatus+' | '+r.terms+' | '+(r.overdue?'yes':'no')+' |\n';
+          msg += '| '+(i+1)+' | '+r.docNum+' | '+(r.customer?.name||'--')+' | '+r.job.name+' | $'+r.invoicedTotal.toFixed(2)+' | $'+r.fullTotal.toFixed(2)+' | '+r.docStatus+' | '+r.paymentStatus+' | '+r.terms+' | '+(r.overdue?'yes':'no')+(r.due?', due '+r.due:'')+' |\n';
         });
         if (rows.length > limit) msg += '\n... and '+(rows.length-limit)+' more.';
         return {success:true, message: msg};
@@ -4422,43 +4425,34 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         return {success:true, message:'Logged '+fmtMoney(amount)+' '+(input.method||'check')+' payment on '+job.name+' ('+invDocNum+'). Job payment status >> '+newStatus+'. Invoiced total: '+fmtMoney(invoicedTotal)+(input.reference?(', ref '+input.reference):'')};
       }
       if (toolName === 'find_overdue_invoices') {
-        const minDays = typeof input.min_days_overdue === 'number' ? input.min_days_overdue : 1;
+        const minDays = typeof input.min_days_overdue === 'number' ? Math.max(1, input.min_days_overdue) : 1;
         const customerQ = (input.customer_name||'').toLowerCase();
-        const today = Date.now();
-        const rows = [];
-        jobs.forEach(job => {
-          if (job.paymentStatus === 'paid') return;
-          const items = getJobItems(job.id);
-          const hasInvoiced = items.some(i => (i.qtyInvoiced||0) > 0);
-          if (!hasInvoiced) return;
-          const days = _invoiceTermsDays(job);
-          const created = new Date(job.createdDate||new Date());
-          if (isNaN(created.getTime())) return;
-          const due = new Date(created.getTime() + days*86400000);
-          const daysOverdue = Math.floor((today - due.getTime()) / 86400000);
-          if (daysOverdue < minDays) return;
-          const customer = customers.find(c => c.id === job.customer);
-          if (customerQ && !((customer?.name||'').toLowerCase().includes(customerQ))) return;
-          const invoicedTotal = items.reduce((s,i) => s + (i.unitPrice||0)*(i.qtyInvoiced||0), 0);
-          rows.push({ job, customer, invoicedTotal, daysOverdue, terms: job.terms||'Net 30', paymentStatus: job.paymentStatus||'unpaid' });
-        });
-        rows.sort((a,b) => b.daysOverdue - a.daysOverdue);
+        const custOf = job => customers.find(c => c.id === job.customer)?.name || '';
+        const wanted = r => !customerQ || custOf(r.job).toLowerCase().includes(customerQ);
+        const aging = brainInvoiceAging(jobs, lineItems, customSops);
+        const rows = aging.overdue.filter(r => wanted(r) && r.daysOverdue >= minDays);
         const bucket = { '1-30':0, '31-60':0, '60+':0 };
         const bucketCount = { '1-30':0, '31-60':0, '60+':0 };
         rows.forEach(r => {
           const b = r.daysOverdue <= 30 ? '1-30' : r.daysOverdue <= 60 ? '31-60' : '60+';
-          bucket[b] += r.invoicedTotal;
+          bucket[b] += r.open;
           bucketCount[b]++;
         });
-        const grandTotal = rows.reduce((s,r) => s + r.invoicedTotal, 0);
-        let msg = '**Overdue Invoices ('+rows.length+' total, $'+grandTotal.toFixed(2)+' outstanding)**\n\n';
+        const grandTotal = rows.reduce((s,r) => s + r.open, 0);
+        let msg = '**Overdue Invoices ('+rows.length+' total, $'+grandTotal.toFixed(2)+' outstanding)**\n\nAs of '+aging.today+'. Days are counted from each invoice\'s own due date.\n\n';
         msg += '**Aging buckets:**\n- 1-30 days: '+bucketCount['1-30']+' invoice(s), $'+bucket['1-30'].toFixed(2)+'\n- 31-60 days: '+bucketCount['31-60']+' invoice(s), $'+bucket['31-60'].toFixed(2)+'\n- 60+ days: '+bucketCount['60+']+' invoice(s), $'+bucket['60+'].toFixed(2)+'\n\n';
-        if (rows.length === 0) return {success:true, message: msg + 'No overdue invoices.'};
-        msg += '**Details:**\n| # | Customer | Job | Invoiced | Days Overdue | Terms | Status |\n| --- | --- | --- | --- | --- | --- | --- |\n';
-        rows.slice(0,50).forEach((r,i) => {
-          msg += '| '+(i+1)+' | '+(r.customer?.name||'--')+' | '+r.job.name+' | $'+r.invoicedTotal.toFixed(2)+' | '+r.daysOverdue+' | '+r.terms+' | '+r.paymentStatus+' |\n';
-        });
-        if (rows.length > 50) msg += '\n... and '+(rows.length-50)+' more.';
+        if (rows.length === 0) msg += 'No overdue invoices.\n';
+        else {
+          msg += '**Details:**\n| # | Invoice | Customer | Job | Invoice Date | Due Date | Open Balance | Days Overdue |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n';
+          rows.slice(0,50).forEach((r,i) => {
+            msg += '| '+(i+1)+' | '+r.invoiceNum+' | '+(custOf(r.job)||'--')+' | '+r.job.name+' | '+r.date+' | '+r.dueDate+' | $'+r.open.toFixed(2)+' | '+r.daysOverdue+' |\n';
+          });
+          if (rows.length > 50) msg += '\n... and '+(rows.length-50)+' more.\n';
+        }
+        const notDue = aging.open.filter(r => wanted(r) && r.daysOverdue <= 0);
+        if (notDue.length) msg += '\n**Not due yet:** '+notDue.length+' open invoice(s), $'+notDue.reduce((s,r) => s + r.open, 0).toFixed(2)+'. The next one is due '+notDue[0].dueDate+'.\n';
+        const unaged = aging.unaged.filter(wanted);
+        if (unaged.length) msg += '\n**Not aged, please check:**\n'+unaged.map(u => '- '+u.job.name+' ('+(custOf(u.job)||'--')+'): '+u.reason).join('\n')+'\n';
         return {success:true, message: msg};
       }
       if (toolName === 'generate_payment_reminder_email') {
@@ -4468,14 +4462,15 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
         if (!customer) return {error:'Customer not found for job: '+job.name};
         const to = customer.email || '';
         if (!to) return {error:'Customer '+(customer.name||'')+' has no email on file.'};
-        const items = getJobItems(job.id);
-        const invoicedTotal = items.reduce((s,i) => s + (i.unitPrice||0)*(i.qtyInvoiced||0), 0);
-        const docNum = _stableNumBrain('INV-', job.id, job.customer);
-        const days = _invoiceTermsDays(job);
-        const created = new Date(job.createdDate||new Date());
-        const due = new Date(created.getTime() + days*86400000);
-        const daysOverdue = Math.max(0, Math.floor((Date.now() - due.getTime()) / 86400000));
+        // The job's oldest unpaid invoice, with its own number, balance and due date.
+        const jobOpen = brainInvoiceAging([job], lineItems, customSops).open;
+        if (!jobOpen.length) return {error:'No unpaid invoice with an invoice date is on file for '+job.name+', so no reminder was drafted. Check its invoices and payments in Documents >> Invoices first.'};
+        const invoicedTotal = jobOpen[0].open;
+        const docNum = jobOpen[0].invoiceNum;
+        const daysOverdue = Math.max(0, jobOpen[0].daysOverdue);
+        const dueText = jobOpen[0].dueDate;
         const tone = String(input.tone||'warm').toLowerCase();
+        if (daysOverdue === 0 && (tone === 'final' || tone === 'firm')) return {error:'Invoice '+docNum+' for '+job.name+' is not past due. It is due '+dueText+', so no '+tone+' notice was drafted.'};
         const fmtMoney = n => new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).format(n);
         let subject, body;
         if (tone === 'final') {
@@ -4486,13 +4481,13 @@ function BrainPage({jobs,allJobs,jobNum,reps,lineItems,vendors,customers,getJobF
           body = 'Dear '+(customer.contact || customer.name || 'Customer')+',\n\nInvoice '+docNum+' for '+job.name+' in the amount of '+fmtMoney(invoicedTotal)+' is now '+daysOverdue+' days past due.\n\nTerms: '+(job.terms||'Net 30')+'\n\nWe would appreciate it if you could remit payment at your earliest opportunity. If you have any questions or concerns about this invoice, please reach out directly so we can resolve them quickly.\n\nBlessings,\nMidwest Educational Furnishings\n(847) 847-1865';
         } else {
           subject = 'Friendly Payment Reminder - Invoice '+docNum+' - Midwest Educational Furnishings';
-          body = 'Dear '+(customer.contact || customer.name || 'Customer')+',\n\nThis is a friendly reminder that invoice '+docNum+' for '+job.name+' in the amount of '+fmtMoney(invoicedTotal)+' is '+(daysOverdue>0?(daysOverdue+' days past due'):'now due')+'.\n\nTerms: '+(job.terms||'Net 30')+'\n\nIf payment has already been sent, please disregard this note. Otherwise, we appreciate you remitting at your earliest convenience.\n\nBlessings,\nMidwest Educational Furnishings\n(847) 847-1865';
+          body = 'Dear '+(customer.contact || customer.name || 'Customer')+',\n\nThis is a friendly reminder that invoice '+docNum+' for '+job.name+' in the amount of '+fmtMoney(invoicedTotal)+' '+(daysOverdue>0?('was due '+dueText+' and is '+daysOverdue+' days past due'):('is due '+dueText))+'.\n\nTerms: '+(job.terms||'Net 30')+'\n\nIf payment has already been sent, please disregard this note. Otherwise, we appreciate you remitting at your earliest convenience.\n\nBlessings,\nMidwest Educational Furnishings\n(847) 847-1865';
         }
         if (typeof setPendingBrainEmail === 'function') {
           setPendingBrainEmail({
             to, from: input.from_email || '', subject, body, toLabel: customer.name || customer.contact || to
           });
-          return {success:true, message:'Drafted '+tone+' reminder email to '+to+' for '+docNum+' ('+fmtMoney(invoicedTotal)+', '+daysOverdue+' days overdue). Review and edit it in the pending email panel below, then click Send.'};
+          return {success:true, message:'Drafted '+tone+' reminder email to '+to+' for '+docNum+' ('+fmtMoney(invoicedTotal)+', '+(daysOverdue>0?daysOverdue+' days overdue':'not due until '+dueText)+').'+(jobOpen.length>1?' This job has '+(jobOpen.length-1)+' more unpaid invoice(s): '+jobOpen.slice(1).map(r=>r.invoiceNum+' due '+r.dueDate).join(', ')+'.':'')+' Review and edit it in the pending email panel below, then click Send.'};
         }
         return {error:'Email staging is unavailable in this context.'};
       }
