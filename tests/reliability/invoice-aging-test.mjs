@@ -33,7 +33,7 @@ const read = (f) => { const t = fs.readFileSync(f, 'utf8'); if (mutantIdx < 0 ||
 const chartNames = [...new Set(['App.jsx', 'App2.jsx', 'App3.jsx'].flatMap((f) => [...fs.readFileSync('../../src/' + f, 'utf8').matchAll(/import\s*\{([^}]+)\}\s*from\s*["']recharts["']/g)].flatMap((m) => m[1].split(',').map((n) => n.trim().split(/\s+as\s+/)[0]))))];
 const stubs = {'@clerk/clerk-react': 'export const ClerkProvider=({children})=>children;export const useUser=()=>({isLoaded:true,isSignedIn:false,user:null});export const useClerk=()=>({signOut:()=>{}});export const useAuth=()=>({getToken:async()=>null});export const SignIn=()=>null;export const UserButton=()=>null;', recharts: chartNames.map((n) => 'export const ' + n + '=()=>null;').join('\n'), xlsx: 'export const read=()=>({});export const utils={};export default {read,utils};', db: 'export const db=globalThis.__db;'};
 const bundle = 'invoice-aging-' + process.pid + '.cjs';
-await build({stdin: {contents: "export {DocumentsPage} from './App.jsx';export {BrainPage} from './App2.jsx';", resolveDir: '../../src', loader: 'js'}, bundle: true, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react-dom', 'react-dom/client'], define: {'import.meta.env': '{}'}, outfile: bundle, logLevel: 'silent', plugins: [{name: 'offline-only', setup(b) {
+await build({stdin: {contents: "export {DocumentsPage} from './App.jsx';export {BrainPage} from './App2.jsx';export {FinancialsPage} from './App3.jsx';", resolveDir: '../../src', loader: 'js'}, bundle: true, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react-dom', 'react-dom/client'], define: {'import.meta.env': '{}'}, outfile: bundle, logLevel: 'silent', plugins: [{name: 'offline-only', setup(b) {
   b.onLoad({filter: /\/App2?\.jsx$/}, (a) => ({contents: read('../../src/' + a.path.split('/').pop()), loader: 'jsx', resolveDir: '../../src'}));
   b.onResolve({filter: /^(@clerk\/clerk-react|recharts|xlsx)$/}, (a) => ({path: a.path, namespace: 'stub'}));
   b.onResolve({filter: /supabase\.js$/}, () => ({path: 'db', namespace: 'stub'}));
@@ -50,7 +50,7 @@ const RealDate = Date; const NOW = new RealDate(2026, 11, 31, 23, 30).getTime();
 globalThis.Date = class extends RealDate { constructor(...a) { if (a.length) super(...a); else super(NOW); } static now() { return NOW; } };
 signedIn();
 const require = createRequire(import.meta.url); const React = require('react'); const {act} = React; const {createRoot} = require('react-dom/client');
-let DocumentsPage, BrainPage; try { ({DocumentsPage, BrainPage} = require('./' + bundle)); } finally { fs.unlinkSync(bundle); }
+let DocumentsPage, BrainPage, FinancialsPage; try { ({DocumentsPage, BrainPage, FinancialsPage} = require('./' + bundle)); } finally { fs.unlinkSync(bundle); }
 
 // ---- made-up jobs ----
 const customers = [{id: 'C-MAPL', name: 'Maple Schools', contact: 'Pat', email: 'pat@maple.test', address: '1 Elm St'}, {id: 'C-OAKC', name: 'Oak College', email: 'ap@oak.test'}];
@@ -159,5 +159,36 @@ const unfiled = [...document.querySelectorAll('.inv-unfiled')]; assert.equal(unf
 await act(async () => openIn(unfiled[0]).click()); t = text(printed.at(-1).html); assert.match(t, /DATE 8\/18\/2026/); assert.match(t, /DUE DATE 9\/17\/2026/); assert.match(t, /Desk4\$250\.00\$1,000\.00/); assert.match(t, /TOTAL DUE\$1,060\.00/);
 assert.equal(saves.length, 0, 'opening an invoice saves nothing');
 await act(async () => root.unmount());
+// Financials must reconcile to the same rows used by the Brain, not job revenue.
+document.body.innerHTML='<div id="root"></div>';const finRoot=createRoot(document.getElementById('root'));let arPdf='';
+await act(async()=>finRoot.render(React.createElement(FinancialsPage,{...base,customSops:sops(),dateFilter:'all',currentUser:{name:'T',email:'t@example.test'},userRole:'admin',triggerPrint:h=>{arPdf=h},setSelectedJob:noop})));await settle();
+const arTab=[...document.querySelectorAll('button')].find(b=>b.textContent.trim()==='Receivables');
+assert.ok(arTab,'AR tab exists');await act(async()=>arTab.click());await settle();
+const agingTable=[...document.querySelectorAll('table')].find(t=>t.textContent.includes('Current')&&t.textContent.includes('1-30'));
+assert.ok(agingTable,'AR aging table exists');
+const cells=()=>[...agingTable.querySelectorAll('tbody tr')].map(tr=>[...tr.cells].map(td=>td.textContent.trim()));
+const values=cells();
+assert.ok(values.some(r=>r[0].includes('20683')&&r.some(v=>v.replace(/\.00$/,'')==='$200')), 'part-paid invoice is listed individually');
+assert.ok(values.some(r=>r[0].includes('20690')&&r.some(v=>v.replace(/\.00$/,'')==='$1,000')), 'invoice due today is current');
+assert.ok(values.some(r=>r[0].includes('20701')&&r.some(v=>v.replace(/\.00$/,'')==='$290')), 'newer invoice on old job uses the filed amount');
+assert.ok(values.some(r=>r[0].includes('Stools')&&r.some(v=>v.replace(/\.00$/,'')==='$30')), 'undated amount remains visible');
+assert.equal(values.at(-1).at(-1).replace(/\.00$/,''),'$2,580','all five open invoices, including unknown age, reconcile');
+assert.doesNotMatch(agingTable.textContent,/Rugs|Lab|9,999/);
+assert.match(agingTable.textContent,/Unaged/);
+const row=id=>values.find(r=>r[0].includes(id));
+const money=v=>v.replace(/\.00$/,'');
+assert.equal(money(row('20683')[2]),'$200','partial invoice is in 1-30 bucket');
+assert.equal(money(row('20690')[1]),'$1,000','due today is current');
+assert.equal(money(row('20701')[1]),'$290','not yet due is current');
+assert.equal(money(row('INV-6103-MAPL')[5]),'$1,060','91+ bucket is based on invoice due date');
+assert.equal(money(row('Stools')[6]),'$30','unknown due date is unaged, not current');
+const customerPanel=[...document.querySelectorAll('div')].find(e=>e.textContent.startsWith('AR by Customer')&&e.textContent.includes('Maple Schools')&&e.textContent.includes('Oak College')&&e.children.length===3);
+assert.ok(customerPanel,'customer breakdown is present');
+assert.match(customerPanel.textContent,/Maple Schools.*\$1,350/);
+assert.match(customerPanel.textContent,/Oak College.*\$1,230/);
+window.open=()=>({closed:false,document:{write:h=>{arPdf=h},close(){}},print(){},close(){}});
+const arExport=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('Export PDF'));assert.ok(arExport);await act(async()=>arExport.click());await settle();
+assert.match(arPdf,/20683/);assert.match(arPdf,/2580\.00/);assert.match(arPdf,/Unaged/);assert.doesNotMatch(arPdf,/9999/);
+await act(async()=>finRoot.unmount());
 console.log('PASS Brain ages every invoice from its own due date; filed and older invoices open with their own numbers, dates and prices');
 process.exit(0);
