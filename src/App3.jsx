@@ -1,5 +1,7 @@
 import DateInput from './DateInput.jsx';
 import { poBillAmount } from './poBill.js';
+import { isBusinessDate } from './businessDate.js';
+import { AR_BUCKETS, AR_LABELS, receivableReport } from './receivableAging.js';
 import { readDocumentStatuses } from './documentStatuses.js';
 import { ACCOUNTS_PAYABLE_CATEGORY, FURNISHINGS_CATEGORY, VENDOR_PAYMENT_CATEGORY, billLineCategory, bookedEntries, furnishingsBills, furnishingsForPeriod } from './furnishingsCost.js';
 import { SALES_LABEL, UNDATED_SALES_LABEL, invoiceSales, isCustomerDeposit } from './invoiceSales.js';
@@ -9,7 +11,7 @@ import { db } from "./supabase.js";
 import { authFetch } from './session.js';
 import { useUser, useClerk, SignIn, UserButton, useAuth } from "@clerk/clerk-react";
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
-import { AnimNum, AnimatedNumber, BANK_LIABILITY_CATEGORIES, BANK_REVIEW_QUEUE_ID, BANK_RULES_ID, BANK_RULE_DEFAULTS, BANK_STALE_BUNDLE_MSG, Badge, Bar, Btn, Card, Header, I, applyBankRules, bankCategoryType, bankCheckNumber, bankChecksMatch, bankSyncBundleIsCurrent, bankTxnAcctKey, bankTxnFingerprint, commissionEarned, fmt, inputStyle, invoiceAmount, parseBankRules, parseInvoiceRecords, parseLocalDate, planPlaidImport, shipKey, statusColor } from "./App.jsx";
+import { AnimNum, AnimatedNumber, BANK_LIABILITY_CATEGORIES, BANK_REVIEW_QUEUE_ID, BANK_RULES_ID, BANK_RULE_DEFAULTS, BANK_STALE_BUNDLE_MSG, Badge, Bar, Btn, Card, Header, I, applyBankRules, bankCategoryType, bankCheckNumber, bankChecksMatch, bankSyncBundleIsCurrent, bankTxnAcctKey, bankTxnFingerprint, commissionEarned, fmt, inputStyle, invoiceAmount, openInvoiceRows, parseBankRules, parseInvoiceRecords, parseLocalDate, planPlaidImport, shipKey, statusColor } from "./App.jsx";
 // ---------------------------------------------------------------
 // Vendor bills (Sep 2026). A bill entered the way QuickBooks enters one: vendor,
 // bill date, due date, and category lines that must add up to the bill total.
@@ -394,39 +396,16 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
   // Net income does not subtract totalComm: commissions are booked where they are paid (CGS
   // Commissions, 65002 Compensation Expense), so they are already in the expenses above.
   const netIncome=grossProfit;
-  // Invoice-issued detection for AR. qtyInvoiced on line items is not maintained by
-  // the real workflow (invoices are issued through Documents >> Invoices, which
-  // tracks status in docStatuses under the INV- doc number), so gating AR on
-  // totalInvoiced alone made every job look never-invoiced and Receivables reported
-  // $0.00 owed. A job now counts as invoiced when EITHER its line items carry
-  // qtyInvoiced OR its invoice document has any status beyond 'new' (drafted /
-  // sent / approved). Reported by Maureen Jul 8 2026 (AR showing $0.00 owed).
-  // _stableNumFin and _finDocStatuses were previously declared further down (AP
-  // section); they are declared here instead so the AR block can use them too.
+  // Receivables are a point-in-time balance, not revenue on jobs created in the
+  // selected period. Use the same invoice-level reader as Brain and Documents.
   const _stableNumFin=(prefix,a,b)=>prefix+(a||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase()+'-'+(b||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase();
-  const _jobInvoiced=(j,f)=>{if((f.totalInvoiced||0)>0)return true;const raw=_finDocStatuses[_stableNumFin('INV-',j.id,j.customer)];const st=(raw&&typeof raw==='object')?raw.status:raw;return !!st&&st!=='new';};
-  const arAging={current:0,t30:0,t60:0,t90:0,over90:0};
-  filteredJobs.filter(j=>j.paymentStatus!=="paid").forEach(j=>{const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return;const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);const days=Math.floor((now-inv)/86400000);if(days<=0)arAging.current+=f.totalRevenue;else if(days<=30)arAging.t30+=f.totalRevenue;else if(days<=60)arAging.t60+=f.totalRevenue;else if(days<=90)arAging.t90+=f.totalRevenue;else arAging.over90+=f.totalRevenue});
-  const totalAR=arAging.current+arAging.t30+arAging.t60+arAging.t90+arAging.over90;
-
-
-  // AR by customer breakdown
-  const arByCustomer={};
-  filteredJobs.filter(j=>j.paymentStatus!=="paid").forEach(j=>{
-    const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return; // AR = invoiced-but-unpaid only; never-invoiced jobs are not receivables
-    const c=customers.find(c2=>c2.id===j.customer);
-    const cName=c?.name||"Unknown";const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);
-    const days=Math.floor((now-inv)/86400000);
-    if(!arByCustomer[cName])arByCustomer[cName]={current:0,t30:0,t60:0,t90:0,over90:0,total:0,jobs:0};
-    arByCustomer[cName].total+=f.totalRevenue;arByCustomer[cName].jobs++;
-    if(days<=0)arByCustomer[cName].current+=f.totalRevenue;
-    else if(days<=30)arByCustomer[cName].t30+=f.totalRevenue;
-    else if(days<=60)arByCustomer[cName].t60+=f.totalRevenue;
-    else if(days<=90)arByCustomer[cName].t90+=f.totalRevenue;
-    else arByCustomer[cName].over90+=f.totalRevenue;
-  });
-  const arCustomerList=Object.entries(arByCustomer).map(([name,d])=>({name,...d})).sort((a,b)=>b.total-a.total);
-  const unpaidJobCount=filteredJobs.filter(j=>j.paymentStatus!=="paid"&&_jobInvoiced(j,getJobFinancials(j.id))).length;
+  const arToday=_finIso(now);
+  const arAsOf=isBusinessDate(dateTo)&&dateTo<arToday?dateTo:arToday;
+  const arReport=receivableReport(openInvoiceRows(jobs,lineItems,customSops,_finDocStatuses,arAsOf),customers,arAsOf);
+  const {rows:arRows,aging:arAging,total:totalAR,customers:arCustomerList,jobCount:unpaidJobCount}=arReport;
+  const arColors=['#34d399','#2dd4bf','#fbbf24','#f97316','#f87171','#a3a3a3'];
+  const arLabel=r=>'#'+r.invoiceNum+' - '+r.job.name;
+  const arNote='Invoice balances as of '+arAsOf+'. Unaged means no due date on file. Historical balances depend on recorded payment dates and current manual paid flags.';
 
 
   // AP Aging -- what Midwest actually owes vendors: OUTSTANDING BALANCES on vendor
@@ -551,7 +530,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
     furnishings.waiting.count>0?furnishings.waiting.count+' received purchase order'+(furnishings.waiting.count!==1?'s have':' has')+' no vendor bill entered yet ('+fmt(furnishings.waiting.amount)+', all dates) and '+(furnishings.waiting.count!==1?'are':'is')+' not counted.':'',
   ].filter(Boolean);
   const liveBankAccounts=(()=>{const r=(customSops||[]).find(s2=>s2.id==='BANK_BALANCES_GLOBAL');if(!r)return [];try{const d=JSON.parse(r.content||'{}');return Array.isArray(d.accounts)?d.accounts.filter(a=>(a.type||'')==='depository'&&!(a.id&&_bankAcctMetaGlobal[a.id]&&_bankAcctMetaGlobal[a.id].excluded)):[]}catch{return []}})();
-  const arJobsList=filteredJobs.filter(j=>j.paymentStatus!=="paid"&&_jobInvoiced(j,getJobFinancials(j.id))).map(j=>({job:j,amount:getJobFinancials(j.id).totalRevenue,customer:customers.find(c=>c.id===j.customer)?.name||''})).sort((a,b)=>b.amount-a.amount);
+  const arJobsList=[...arRows].sort((a,b)=>b.amount-a.amount);
   const invItemsList=filteredItems.filter(i=>(i.qtyOrdered||0)>(i.qtyReceived||0)).map(i=>({item:i,value:(i.unitCost||0)*((i.qtyOrdered||0)-(i.qtyReceived||0)),jobName:(jobs.find(j=>j.id===i.jobId)||{}).name||'',jobId:i.jobId})).filter(x=>x.value>0.005).sort((a,b)=>b.value-a.value);
   const commByRep=reps.filter(r=>!r.id.includes("SEED_FLAG")&&(r.commissionRate||0)>0).map(r=>({name:r.name,amount:filteredJobs.filter(j=>j.salesRep===r.id).reduce((s2,j)=>s2+_commissionFor(j.id,r.commissionRate),0)})).filter(x=>x.amount>0.005).sort((a,b)=>b.amount-a.amount);
   // ---- Balance Sheet (Oct 5 2026) ----
@@ -653,10 +632,12 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       html+='</tbody></table>';
       pnlNotes.forEach(n=>{html+='<div style="font-size:11px;color:#777;margin-top:8px">'+n+'</div>'});
     } else if(type==="ar"){
-      html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Accounts Receivable Aging</div><div style="font-size:12px;color:#888;margin-bottom:20px">As of: '+today+'</div>';
-      html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="border-bottom:2px solid #222"><th style="text-align:left;padding:8px 0">Customer / Job</th><th style="text-align:right;padding:8px">Current</th><th style="text-align:right;padding:8px">1-30</th><th style="text-align:right;padding:8px">31-60</th><th style="text-align:right;padding:8px">61-90</th><th style="text-align:right;padding:8px">90+</th><th style="text-align:right;padding:8px">Total</th></tr></thead><tbody>';
-      filteredJobs.filter(j=>j.paymentStatus!=="paid").forEach(j=>{const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return;const c=customers.find(c2=>c2.id===j.customer);const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);const days=Math.floor((now-inv)/86400000);html+='<tr style="border-bottom:1px solid #eee"><td style="padding:6px 0">'+j.name+'<br><span style="color:#888;font-size:11px">'+(c?.name||"")+'</span></td><td style="text-align:right;padding:6px">'+(days<=0?"$"+f.totalRevenue.toFixed(2):"")+'</td><td style="text-align:right;padding:6px">'+(days>0&&days<=30?"$"+f.totalRevenue.toFixed(2):"")+'</td><td style="text-align:right;padding:6px">'+(days>30&&days<=60?"$"+f.totalRevenue.toFixed(2):"")+'</td><td style="text-align:right;padding:6px">'+(days>60&&days<=90?"$"+f.totalRevenue.toFixed(2):"")+'</td><td style="text-align:right;padding:6px">'+(days>90?"$"+f.totalRevenue.toFixed(2):"")+'</td><td style="text-align:right;padding:6px;font-weight:600">$'+f.totalRevenue.toFixed(2)+'</td></tr>'});
-      html+='<tr style="border-top:2px solid #222;font-weight:700"><td style="padding:8px 0">TOTAL</td><td style="text-align:right;padding:8px">$'+arAging.current.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+arAging.t30.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+arAging.t60.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+arAging.t90.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+arAging.over90.toFixed(2)+'</td><td style="text-align:right;padding:8px">$'+totalAR.toFixed(2)+'</td></tr></tbody></table>';
+      const esc=v=>String(v??'').replace(/[&<>"]/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[ch]));
+      const cell=(v)=>'<td style="text-align:right;padding:6px">'+v+'</td>';
+      html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Accounts Receivable Aging</div><div style="font-size:12px;color:#888;margin-bottom:20px">'+esc(arNote)+'</div>';
+      html+='<table style="width:100%;border-collapse:collapse;font-size:12px"><thead><tr style="border-bottom:2px solid #222"><th style="text-align:left;padding:8px 0">Customer / Invoice</th>'+[...AR_LABELS,'Total'].map(h=>'<th style="text-align:right;padding:8px">'+h+'</th>').join('')+'</tr></thead><tbody>';
+      arRows.forEach(r=>{html+='<tr style="border-bottom:1px solid #eee"><td style="padding:6px 0">'+esc(arLabel(r))+'<br><span style="color:#888;font-size:11px">'+esc(r.customer)+' | Due: '+esc(r.dueDate||'Unknown')+'</span></td>'+AR_BUCKETS.map(k=>cell(k===r.bucket?'$'+r.amount.toFixed(2):'')).join('')+cell('$'+r.amount.toFixed(2))+'</tr>'});
+      html+='<tr style="border-top:2px solid #222;font-weight:700"><td style="padding:8px 0">TOTAL</td>'+AR_BUCKETS.map(k=>cell('$'+arAging[k].toFixed(2))).join('')+cell('$'+totalAR.toFixed(2))+'</tr></tbody></table>';
     } else if(type==="ap"){
       html+='<div style="font-size:22px;font-weight:300;color:#888;margin-bottom:20px">Accounts Payable Aging</div><div style="font-size:12px;color:#888;margin-bottom:20px">As of: '+today+'</div>';
       html+='<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr style="border-bottom:2px solid #222"><th style="text-align:left;padding:8px 0">Vendor</th><th style="text-align:right;padding:8px">Current</th><th style="text-align:right;padding:8px">1-30</th><th style="text-align:right;padding:8px">31-60</th><th style="text-align:right;padding:8px">61-90</th><th style="text-align:right;padding:8px">90+</th><th style="text-align:right;padding:8px">Total</th></tr></thead><tbody>';
@@ -684,7 +665,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       html+='<tr style="border-bottom:2px solid #222;background:#f9f9f9"><td colspan="2" style="padding:10px 0;font-weight:700;font-size:15px">ASSETS</td></tr>';
       html+=_pdfSub('Current Assets');
       html+=_pdfLine(M.cash,'bs_cash',liveBankAccounts.map(a=>[(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0]));
-      html+=_pdfLine(M.ar,'bs_ar',arJobsList.map(x=>[x.job.name,x.customer,x.amount]));
+      html+=_pdfLine(M.ar,'bs_ar',arJobsList.map(x=>[arLabel(x),x.customer,x.amount]));
       html+=_pdfLine(M.inv,'bs_inv',invItemsList.slice(0,40).map(x=>[x.item.description||'Item',x.jobName,x.value]));
       if(M.assetAccts.length){html+=_pdfSub('Other Assets')+_pdfAccts(M.assetAccts)}
       html+=_pdfTot('TOTAL ASSETS',M.totalAssets);
@@ -780,7 +761,7 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       </div>
       <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}} className="resp-grid-2">
         <Card style={{padding:16}} hover><div style={{fontSize:15,fontWeight:800,color:"#f0f0f0",marginBottom:14,fontFamily:"'JetBrains Mono',monospace"}}>AR Aging</div>
-          {[{label:"Current",value:arAging.current,color:"#34d399"},{label:"1-30 Days",value:arAging.t30,color:"#2dd4bf"},{label:"31-60 Days",value:arAging.t60,color:"#fbbf24"},{label:"61-90 Days",value:arAging.t90,color:"#f97316"},{label:"90+ Days",value:arAging.over90,color:"#f87171"}].map(a=><div key={a.label} style={{marginBottom:8}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span></div><Bar value={a.value} max={totalAR||1} color={a.color} height={5}/></div>)}
+          {[{label:"Current",value:arAging.current,color:"#34d399"},{label:"1-30 Days",value:arAging.t30,color:"#2dd4bf"},{label:"31-60 Days",value:arAging.t60,color:"#fbbf24"},{label:"61-90 Days",value:arAging.t90,color:"#f97316"},{label:"91+ Days",value:arAging.over90,color:"#f87171"},{label:"Unaged",value:arAging.unaged,color:"#a3a3a3"}].map(a=><div key={a.label} style={{marginBottom:8}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:3}}><span style={{fontSize:13,color:"#e5e5e5"}}>{a.label}</span><span style={{fontSize:13,fontWeight:700,color:a.color,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(a.value)}</span></div><Bar value={a.value} max={totalAR||1} color={a.color} height={5}/></div>)}
           <div style={{display:"flex",justifyContent:"space-between",paddingTop:8,borderTop:"1px solid #222"}}><span style={{fontSize:13,fontWeight:600,color:"#e5e5e5"}}>Total AR</span><span style={{fontSize:15,fontWeight:800,color:"#f0f0f0",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalAR)}</span></div>
         </Card>
         <Card style={{padding:16}} hover><div style={{fontSize:15,fontWeight:800,color:"#f0f0f0",marginBottom:14,fontFamily:"'JetBrains Mono',monospace"}}>AP Aging</div>
@@ -887,8 +868,8 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
             {_bsLine(M.cash,'bs_cash','Cash & Cash Equivalents',liveBankAccounts.length>0?liveBankAccounts.length+' bank account'+(liveBankAccounts.length!==1?'s':'')+' (live)':'estimated (no bank sync)',bsCash,'#34d399',bsOpen,_toggleBs,
               liveBankAccounts.length>0?liveBankAccounts.map((a,ai)=>_drillChild('cash_'+ai,(a.name||'Account')+(a.mask?' ***'+a.mask:''),a.subtype||'',Number(a.current)||0,'#34d399',()=>setTab('banking'))):[_drillChild('cash_est','Estimated from collected revenue minus payables','connect the bank feed for live balances',bsCash,'#34d399',()=>setTab('banking'))],bsTotalAssets
             )}
-            {_bsLine(M.ar,'bs_ar','Accounts Receivable',arJobsList.length+' invoiced unpaid job'+(arJobsList.length!==1?'s':''),totalAR,'#2dd4bf',bsOpen,_toggleBs,
-              arJobsList.map(x=>_drillChild('ar_'+x.job.id,x.job.name,x.customer,x.amount,'#2dd4bf',()=>{fCtx.setSelectedJob(x.job.id);fCtx.setPage('jobs')})),bsTotalAssets
+            {_bsLine(M.ar,'bs_ar','Accounts Receivable',arJobsList.length+' open invoice'+(arJobsList.length!==1?'s':''),totalAR,'#2dd4bf',bsOpen,_toggleBs,
+              arJobsList.map(x=>_drillChild('ar_'+x.key,arLabel(x),x.customer,x.amount,'#2dd4bf',()=>{fCtx.setSelectedJob(x.job.id);fCtx.setPage('jobs')})),bsTotalAssets
             )}
             {_bsLine(M.inv,'bs_inv','Inventory (In Transit)',invItemsList.length+' undelivered item'+(invItemsList.length!==1?'s':''),inventory,'#a78bfa',bsOpen,_toggleBs,
               <>
@@ -2227,24 +2208,25 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12}} className="resp-grid-4">
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>TOTAL AR</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(totalAR)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{unpaidJobCount} unpaid job{unpaidJobCount!==1?"s":""}</div></Card>
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>CURRENT</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.current)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAR>0?(arAging.current/totalAR*100).toFixed(0):0}%</div></Card>
-        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>30+ DAYS</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.t30+arAging.t60+arAging.t90+arAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAR>0?((arAging.t30+arAging.t60+arAging.t90+arAging.over90)/totalAR*100).toFixed(0):0}%</div></Card>
-        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>90+ OVERDUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:arAging.over90>0?"#f87171":"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{arAging.over90>0?"Action needed":"On track"}</div></Card>
+        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>PAST DUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.t30+arAging.t60+arAging.t90+arAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAR>0?((arAging.t30+arAging.t60+arAging.t90+arAging.over90)/totalAR*100).toFixed(0):0}%</div></Card>
+        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>91+ OVERDUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:arAging.over90>0?"#f87171":"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(arAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{arAging.over90>0?"Action needed":"On track"}</div></Card>
       </div>
 
 
       <Card style={{padding:20}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16,flexWrap:"wrap",gap:8}}><div style={{fontSize:18,fontWeight:800,color:"#f0f0f0",fontFamily:"'JetBrains Mono',monospace"}}>Accounts Receivable Aging</div><Btn onClick={()=>generatePDF("ar")}><I n="download" s={14}/> Export PDF</Btn></div>
-        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:500}}><thead><tr style={{borderBottom:"2px solid #222"}}>{["Customer / Job","Current","1-30","31-60","61-90","90+","Total"].map(h=><th key={h} style={{padding:"8px 6px",textAlign:h==="Customer / Job"?"left":"right",color:"#737373",fontSize:11,fontWeight:600}}>{h}</th>)}</tr></thead><tbody>
-          {filteredJobs.filter(j=>j.paymentStatus!=="paid").map(j=>{const f=getJobFinancials(j.id);if(!_jobInvoiced(j,f))return null;const c=customers.find(c2=>c2.id===j.customer);const inv=j.dueDate?new Date(j.dueDate):new Date(j.createdDate||now);const days=Math.floor((now-inv)/86400000);return <tr key={j.id} onClick={()=>{fCtx.setSelectedJob(j.id);fCtx.setPage('jobs')}} style={{borderBottom:"1px solid #111",cursor:"pointer",transition:"background 0.15s"}} onMouseEnter={e=>e.currentTarget.style.background="rgba(45,212,191,0.04)"} onMouseLeave={e=>e.currentTarget.style.background="transparent"}><td style={{padding:"8px 6px"}}><div style={{color:"#e5e5e5",fontWeight:500}}>{j.name}</div><div style={{fontSize:11,color:"#737373"}}>{c?.name}</div></td>{[days<=0,days>0&&days<=30,days>30&&days<=60,days>60&&days<=90,days>90].map((show,i)=><td key={i} style={{padding:"8px 6px",textAlign:"right",fontFamily:"'JetBrains Mono',monospace",color:show?["#34d399","#2dd4bf","#fbbf24","#f97316","#f87171"][i]:"#333"}}>{show?fmt(f.totalRevenue):""}</td>)}<td style={{padding:"8px 6px",textAlign:"right",fontWeight:600,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(f.totalRevenue)}</td></tr>})}
-          <tr style={{borderTop:"2px solid #222"}}><td style={{padding:"8px 6px",fontWeight:700}}>TOTAL</td>{[arAging.current,arAging.t30,arAging.t60,arAging.t90,arAging.over90].map((v,i)=><td key={i} style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:["#34d399","#2dd4bf","#fbbf24","#f97316","#f87171"][i]}}>{fmt(v)}</td>)}<td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalAR)}</td></tr>
+        <div style={{fontSize:12,color:"#a3a3a3",marginBottom:10}}>{arNote}</div>
+        <div style={{overflowX:"auto"}}><table style={{width:"100%",borderCollapse:"collapse",fontSize:12,minWidth:650}}><thead><tr style={{borderBottom:"2px solid #222"}}>{["Customer / Invoice",...AR_LABELS,"Total"].map((h,i)=><th key={h} style={{padding:"8px 6px",textAlign:i===0?"left":"right",color:"#737373",fontSize:11,fontWeight:600}}>{h}</th>)}</tr></thead><tbody>
+          {arRows.map(r=><tr key={r.key} onClick={()=>{fCtx.setSelectedJob(r.job.id);fCtx.setPage('jobs')}} style={{borderBottom:"1px solid #111",cursor:"pointer"}}><td style={{padding:"8px 6px"}}><div style={{color:"#e5e5e5",fontWeight:500}}>{arLabel(r)}</div><div style={{fontSize:11,color:"#737373"}}>{r.customer} | Due: {r.dueDate||"Unknown"}</div></td>{AR_BUCKETS.map((k,i)=><td key={k} style={{padding:"8px 6px",textAlign:"right",fontFamily:"'JetBrains Mono',monospace",color:arColors[i]}}>{k===r.bucket?fmt(r.amount):""}</td>)}<td style={{padding:"8px 6px",textAlign:"right",fontWeight:600,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(r.amount)}</td></tr>)}
+          <tr style={{borderTop:"2px solid #222"}}><td style={{padding:"8px 6px",fontWeight:700}}>TOTAL</td>{AR_BUCKETS.map((k,i)=><td key={k} style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace",color:arColors[i]}}>{fmt(arAging[k])}</td>)}<td style={{padding:"8px 6px",textAlign:"right",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalAR)}</td></tr>
         </tbody></table></div>
       </Card>
 
 
       <Card style={{padding:16}}>
         <div style={{fontSize:15,fontWeight:800,color:"#f0f0f0",marginBottom:14,fontFamily:"'JetBrains Mono',monospace"}}>AR by Customer</div>
-        {arCustomerList.slice(0,10).map((c,i)=><div key={c.name} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}><div style={{display:"flex",alignItems:"center",gap:8}}><div style={{width:24,height:24,borderRadius:6,background:"#2dd4bf12",display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,color:"#2dd4bf",fontWeight:800,fontFamily:"'JetBrains Mono',monospace"}}>{i+1}</div><div><span style={{fontSize:13,color:"#e5e5e5",fontWeight:500}}>{c.name}</span><span style={{fontSize:11,color:"#737373",marginLeft:8}}>{c.jobs} job{c.jobs!==1?"s":""}</span></div></div><div style={{display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:13,fontWeight:700,color:"#e5e5e5",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(c.total)}</span><span style={{fontSize:11,color:"#737373"}}>{totalAR>0?(c.total/totalAR*100).toFixed(0):0}%</span></div></div><Bar value={c.total} max={arCustomerList[0]?.total||1} color={c.over90>0?"#f87171":c.t90>0?"#f97316":c.t60>0?"#fbbf24":"#2dd4bf"} height={5}/></div>)}
-        {arCustomerList.length===0&&<div style={{textAlign:"center",padding:20,color:"#525252",fontSize:13}}>All invoices are paid</div>}
+        {arCustomerList.slice(0,10).map((c,i)=><div key={c.id} style={{marginBottom:10}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:4}}><div style={{display:"flex",alignItems:"center",gap:8}}><div style={{width:24,height:24,borderRadius:6,background:"#2dd4bf12",display:"flex",alignItems:"center",justifyContent:"center",fontSize:11,color:"#2dd4bf",fontWeight:800,fontFamily:"'JetBrains Mono',monospace"}}>{i+1}</div><div><span style={{fontSize:13,color:"#e5e5e5",fontWeight:500}}>{c.name}</span><span style={{fontSize:11,color:"#737373",marginLeft:8}}>{c.jobs} job{c.jobs!==1?"s":""}</span></div></div><div style={{display:"flex",alignItems:"center",gap:10}}><span style={{fontSize:13,fontWeight:700,color:"#e5e5e5",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(c.total)}</span><span style={{fontSize:11,color:"#737373"}}>{totalAR>0?(c.total/totalAR*100).toFixed(0):0}%</span></div></div><Bar value={c.total} max={arCustomerList[0]?.total||1} color={c.over90>0?"#f87171":c.t90>0?"#f97316":c.t60>0?"#fbbf24":"#2dd4bf"} height={5}/></div>)}
+        {arCustomerList.length===0&&<div style={{textAlign:"center",padding:20,color:"#525252",fontSize:13}}>No open invoices on file</div>}
       </Card>
     </div>}
 
@@ -2253,8 +2235,8 @@ function FinancialsPage({jobs,lineItems,vendors,customers,reps,getJobFinancials,
       <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12}} className="resp-grid-4">
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>TOTAL AP</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#a78bfa",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(totalAP)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{apVendorList.length} vendor{apVendorList.length!==1?"s":""}</div></Card>
         <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>CURRENT</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#a78bfa",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(apAging.current)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAP>0?(apAging.current/totalAP*100).toFixed(0):0}%</div></Card>
-        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>30+ DAYS</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(apAging.t30+apAging.t60+apAging.t90+apAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAP>0?((apAging.t30+apAging.t60+apAging.t90+apAging.over90)/totalAP*100).toFixed(0):0}%</div></Card>
-        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>90+ OVERDUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:apAging.over90>0?"#f87171":"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(apAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{apAging.over90>0?"Action needed":"On track"}</div></Card>
+        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>PAST DUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(apAging.t30+apAging.t60+apAging.t90+apAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{totalAP>0?((apAging.t30+apAging.t60+apAging.t90+apAging.over90)/totalAP*100).toFixed(0):0}%</div></Card>
+        <Card style={{padding:16,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:6}}>91+ OVERDUE</div><div style={{fontSize:"clamp(18px,4vw,28px)",fontWeight:800,color:apAging.over90>0?"#f87171":"#34d399",fontFamily:"'JetBrains Mono',monospace",lineHeight:1}}><AnimNum value={fmt(apAging.over90)}/></div><div style={{fontSize:12,color:"#a3a3a3",marginTop:6}}>{apAging.over90>0?"Action needed":"On track"}</div></Card>
       </div>
 
 
