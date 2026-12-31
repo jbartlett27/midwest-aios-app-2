@@ -14,4 +14,9 @@ assert.deepEqual(resolve('CUSTOM',{date:'2026-10-10',dueDate:'2026-10-25'}),{dat
 assert.equal(resolve('CUSTOM',null,'2026-10-11').date,'2026-10-11');
 assert.equal(resolveInvoiceDates({invoiceNum:'X'},{X__date:'0002-08-19'},'Net 15','2026-03-01').dueDate,'2026-03-16');
 assert.equal(resolveInvoiceDates({invoiceNum:'X'},null,'Due Upon Receipt','2024-02-29').dueDate,'2024-02-29');
+assert.equal(resolveInvoiceDates({invoiceNum:'X'},null,'NET 45','2026-12-07').dueDate,'2027-01-21');
+assert.equal(resolveInvoiceDates({invoiceNum:'X'},null,'Net 60','2026-12-07').dueDate,'2027-02-05');
+assert.equal(resolveInvoiceDates({invoiceNum:'X'},null,'due on receipt','2026-12-07').dueDate,'2026-12-07');
+assert.equal(resolveInvoiceDates({invoiceNum:'X'},null,'COD','2026-12-07').dueDate,'2026-12-07');
+assert.equal(resolveInvoiceDates({invoiceNum:'X',record:{date:'2026-12-07',dueDate:'2026-12-31'}},null,'Net 60','').dueDate,'2026-12-31');
 console.log('PASS independent invoice dates, legacy first invoice and malformed-date fallback');

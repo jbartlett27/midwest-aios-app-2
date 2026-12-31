@@ -29,7 +29,7 @@ import { FinancialsPage, parseVendorBills, billStatus, billTotal, billPaidTotal,
 // invoices all read as paid; they are named, never given a made-up age.
 function brainInvoiceAging(jobs,lineItems,customSops,now){
   const d=now||new Date();const today=isoDay(d.getFullYear(),d.getMonth(),d.getDate());const t0=parseLocalDate(today).getTime();
-  const all=openInvoiceRows(jobs,lineItems,customSops,readDocumentStatuses(jobs,customSops));
+  const all=openInvoiceRows(jobs,lineItems,customSops,readDocumentStatuses(jobs,customSops),today);
   const open=all.filter(r=>r.dueDate).map(r=>({...r,daysOverdue:Math.round((t0-parseLocalDate(r.dueDate).getTime())/86400000)})).sort((a,b)=>b.daysOverdue-a.daysOverdue||String(a.invoiceNum).localeCompare(String(b.invoiceNum)));
   const aged=new Set(open.map(r=>r.job.id)),undated=new Set(all.filter(r=>!r.dueDate).map(r=>r.job.id)),invoiced=new Set(lineItems.filter(i=>Number(i.qtyInvoiced)>0).map(i=>i.jobId));
   const unaged=jobs.filter(j=>j.paymentStatus!=='paid'&&(undated.has(j.id)||(invoiced.has(j.id)&&!aged.has(j.id)))).map(job=>({job,reason:undated.has(job.id)?'no invoice date on file':'its invoices on file read as paid, but the job is still marked '+(job.paymentStatus||'unpaid')}));

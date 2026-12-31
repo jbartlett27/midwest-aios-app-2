@@ -1,8 +1,10 @@
 import { isBusinessDate, businessDayAfter } from './businessDate.js';
 
 export function invoiceTermsDays(terms) {
-  const value = String(terms || 'Net 30');
-  return value.includes('15') ? 15 : value.includes('Receipt') ? 0 : 30;
+  const value = String(terms || 'Net 30').trim();
+  if (/\breceipt\b|\bC\.?O\.?D\.?\b|\bcash on delivery\b/i.test(value)) return 0;
+  const net = /\bnet[\s-]*(\d{1,3})\b/i.exec(value) || /^(\d{1,3})(?:\s+days?)?$/i.exec(value);
+  return net ? Number(net[1]) : 30;
 }
 // Issued numbers own their dates. Only the first invoice may inherit legacy base keys.
 export function resolveInvoiceDates({ invoiceNum, docNum, record, draftDate }, statuses, terms, today) {

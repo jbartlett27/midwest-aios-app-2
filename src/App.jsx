@@ -4356,26 +4356,37 @@ const allocateInvoicePayments=(invoices,paidTotal,jobPaid)=>{const sorted=[...(i
 
 // Use the same invoice register and payment allocation on the dashboard, reminders and the Brain.
 // Every invoice with a balance, with its own date and due date ('' when no invoice date is on file).
-function openInvoiceRows(jobs, lineItems, customSops, statuses) {
+function invoicePaymentState(job,statuses,asOf){
+  const payments=Object.entries(statuses||{}).filter(([k,v])=>k.startsWith('PAY-')&&v&&typeof v==='object'&&v.jobId===job.id).map(([,v])=>v);
+  const future=p=>isBusinessDate(p.date)&&p.date>asOf;
+  const paid=payments.filter(p=>!future(p)).reduce((sum,p)=>sum+(Number(p.amount)||0),0);
+  // A future-dated payment can already have set the job's paid flag. Do not
+  // let that flag erase an open invoice before the payment date.
+  const jobPaid=job.paymentStatus==='paid'&&!payments.some(future)&&!(isBusinessDate(job.endDate)&&job.endDate>asOf);
+  return {paid,jobPaid};
+}
+function openInvoiceRows(jobs, lineItems, customSops, statuses, asOf=isoDay(new Date().getFullYear(),new Date().getMonth(),new Date().getDate())) {
   const records=parseInvoiceRecords(customSops);const rows=[];
   for(const job of jobs){
     const recs=records.filter(r=>r.jobId===job.id);
-    const paid=Object.entries(statuses||{}).filter(([k,v])=>k.startsWith('PAY-')&&v&&typeof v==='object'&&v.jobId===job.id).reduce((sum,[,v])=>sum+(Number(v.amount)||0),0);
+    const {paid,jobPaid}=invoicePaymentState(job,statuses,asOf);
     let invoices=recs;
     if(!invoices.length){
       const items=lineItems.filter(i=>i.jobId===job.id&&Number(i.qtyInvoiced)>0);if(!items.length)continue;
       const docNum='INV-'+String(job.id||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase()+'-'+String(job.customer||'').replace(/[^A-Z0-9]/gi,'').slice(-4).toUpperCase();
-      const date=[statuses?.[docNum+'__date'],...items.map(i=>i.invoiceDate).filter(isBusinessDate).sort().reverse()].find(isBusinessDate);
+      const lineDates=[...new Set(items.map(i=>i.invoiceDate).filter(isBusinessDate))];
+      const date=[statuses?.[docNum+'__date'],lineDates.length===1?lineDates[0]:''].find(isBusinessDate);
       // A job creation date is not evidence of when an invoice was issued: no date here means no age.
       invoices=[{id:docNum,invoiceNum:docNum,docNum,date:date||'',dueDate:statuses?.[docNum+'__due'],lines:items.map(i=>({qty:i.qtyInvoiced,unitPrice:i.unitPrice}))}];
     }
-    const alloc=allocateInvoicePayments(invoices,paid,job.paymentStatus==='paid');
-    for(const record of invoices){const open=alloc[record.sopId||record.id]?.open||0;if(open<=0.005)continue;const dates=resolveInvoiceDates({invoiceNum:record.invoiceNum,docNum:record.docNum,record},statuses,job.terms,'');rows.push({job,record,invoiceNum:record.invoiceNum,date:dates.date,dueDate:dates.dueDate,open})}
+    const dated=invoices.map(record=>({record,dates:resolveInvoiceDates({invoiceNum:record.invoiceNum,docNum:record.docNum,record},statuses,job.terms,'')})).filter(({dates})=>!dates.date||dates.date<=asOf);
+    const alloc=allocateInvoicePayments(dated.map(({record,dates})=>({...record,date:dates.date})),paid,jobPaid);
+    for(const {record,dates} of dated){const open=alloc[record.sopId||record.id]?.open||0;if(open<=0.005)continue;rows.push({job,record,invoiceNum:record.invoiceNum,date:dates.date,dueDate:dates.dueDate,open})}
   }
   return rows;
 }
 function overdueInvoiceRows(jobs, lineItems, customSops, statuses, today) {
-  return openInvoiceRows(jobs,lineItems,customSops,statuses).filter(row=>row.dueDate&&row.dueDate<today);
+  return openInvoiceRows(jobs,lineItems,customSops,statuses,today).filter(row=>row.dueDate&&row.dueDate<today);
 }
 function dashboardDocStatuses(jobs,customSops){
   const statuses=Object.assign({},...jobs.map(j=>j.docStatuses||{}));
@@ -4429,11 +4440,13 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
   const saveInvoiceRecord=(rec)=>{const {sopId,...data}=rec||{};const id=sopId||data.id||(INVOICE_REG_PREFIX+Date.now().toString(36)+Math.random().toString(36).slice(2,6));const body={...data,id};addSop({id,title:('Invoice '+(body.invoiceNum||id)+' -- '+(body.jobName||'')+' -- '+fmt(invoiceAmount(body))).slice(0,80),cat:'Invoice',icon:'receipt',content:JSON.stringify(body),custom:true});return id};
   // Payments recorded on the Payments tab (PAY- keys in docStatuses; a deleted one is
   // the string "deleted", which the object check drops) feed the per-invoice status.
-  const jobPaidTotal=(jobId)=>Object.entries(docStatuses).filter(([k,v])=>k.startsWith('PAY-')&&v&&typeof v==='object'&&v.jobId===jobId).reduce((s,[,v])=>s+(Number(v.amount)||0),0);
+  const jobPaymentState=job=>invoicePaymentState(job,docStatuses,_localToday());
   const renderJobInvoices=(job)=>{
     const items=getJobItems(job.id);
     const recs=invoicesForJob(job.id).sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))||String(b.invoiceNum||'').localeCompare(String(a.invoiceNum||'')));
-    const alloc=allocateInvoicePayments(recs,jobPaidTotal(job.id),job.paymentStatus==='paid');
+    const {paid,jobPaid}=jobPaymentState(job);
+    const datesByRecord=new Map(recs.map(record=>[record.sopId,resolveInvoiceDates({invoiceNum:record.invoiceNum,docNum:record.docNum,record},docStatuses,job.terms,'')]));
+    const alloc=allocateInvoicePayments(recs.map(r=>({...r,date:datesByRecord.get(r.sopId).date})).filter(r=>!r.date||r.date<=_localToday()),paid,jobPaid);
     const logging=logInvJobId===job.id;
     const _mono={fontFamily:"'JetBrains Mono',monospace"};
     const _inp={padding:"5px 8px",background:"#111111",border:"1px solid #333",borderRadius:6,color:"#f0f0f0",fontSize:12,fontFamily:"inherit"};
@@ -4471,7 +4484,7 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
         <tbody>{recs.map(r=>{const a=alloc[r.sopId]||{paid:0,open:invoiceAmount(r),status:'open'};const isOpen=openInvoiceRow===r.sopId;return <React.Fragment key={r.sopId}>
           <tr className="inv-row" style={{borderBottom:"1px solid #1a1a1a",cursor:"pointer"}} onClick={()=>setOpenInvoiceRow(isOpen?null:r.sopId)} title="Click to see the lines on this invoice. Use Open / Print for the invoice itself.">
             <td style={{padding:"7px 8px",whiteSpace:"nowrap"}}><span style={{..._mono,color:"#2dd4bf",fontWeight:700}}>#{r.invoiceNum}</span>{r.source==='external'&&<span style={{marginLeft:6,fontSize:9,padding:"1px 5px",borderRadius:4,background:"#a78bfa15",color:"#a78bfa",fontWeight:600}}>LOGGED</span>}{r.kind==='advance'&&<span style={{marginLeft:6,fontSize:9,padding:"1px 5px",borderRadius:4,background:"#fbbf2415",color:"#fbbf24",fontWeight:600}}>ADVANCE</span>}</td>
-            <td style={{padding:"7px 8px",..._mono,color:"#a3a3a3",whiteSpace:"nowrap"}}>{r.date||'--'}{r.dueDate?<span style={{color:"#525252"}}> due {r.dueDate}</span>:null}</td>
+            <td style={{padding:"7px 8px",..._mono,color:"#a3a3a3",whiteSpace:"nowrap"}}>{datesByRecord.get(r.sopId).date||'--'}{datesByRecord.get(r.sopId).dueDate?<span style={{color:"#525252"}}> due {datesByRecord.get(r.sopId).dueDate}</span>:null}</td>
             <td style={{padding:"7px 8px",..._mono,color:"#a3a3a3"}}>{(r.lines||[]).length}</td>
             <td style={{padding:"7px 8px",textAlign:"right",..._mono,color:"#e5e5e5",fontWeight:600}}>{fmt(invoiceAmount(r))}</td>
             <td style={{padding:"7px 8px",textAlign:"right"}}><Badge label={a.status==='paid'?'paid':a.status==='partial'?fmt(a.open)+' open':'open'} color={a.status==='paid'?'#34d399':a.status==='partial'?'#fbbf24':'#f87171'}/></td>
@@ -4826,7 +4839,7 @@ function DocumentsPage({jobs,setJobs,lineItems,vendors,customers,reps,getJobItem
     const isQuote=doc.type==="quote";const isPO=doc.type==="po";const isInvoice=doc.type==="invoice";const isComm=doc.type==="commission";
     const logoSrc=forEmail?(window.location.origin+'/mw-logo.png'):MW_LOGO;
     const job=doc.job||{};const customer2=customers.find(c=>c.id===job.customer)||{};
-    const terms=job.terms||"Net 30";const termDays=terms.includes("15")?15:terms.includes("Receipt")?0:30;
+    const terms=job.terms||"Net 30";
     const dates=doc.filed?resolveInvoiceDates({invoiceNum:doc.filed.invoiceNum,docNum:doc.filed.docNum,record:doc.filed},docStatuses,job.terms,''):datesForDocument(doc);
     const baseDate=parseLocalDate(dates.date)||new Date();
     const dueDate=parseLocalDate(dates.dueDate)||baseDate;
@@ -6668,32 +6681,20 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
     {tab==="payments"&&(()=>{
       // Get all payment records from docStatuses
       const paymentRecords=Object.entries(docStatuses).filter(([k,v])=>k.startsWith('PAY-')&&v&&typeof v==='object'&&v.jobId).map(([k,v])=>({id:k,...v})).sort((a,b)=>(b.date||'').localeCompare(a.date||''));
-      const totalReceived=paymentRecords.reduce((s,p)=>s+(p.amount||0),0);
+      const receivedPayments=paymentRecords.filter(p=>!isBusinessDate(p.date)||p.date<=_localToday());
+      const totalReceived=receivedPayments.reduce((s,p)=>s+(Number(p.amount)||0),0);
 
 
-      const unpaidJobs=jobs.filter(j=>j.paymentStatus!=='paid');
+      const currentOpenInvoices=openInvoiceRows(jobs,lineItems,customSops,docStatuses,_localToday());
+      const openJobIds=new Set(currentOpenInvoices.map(r=>r.job.id));
+      const unpaidJobs=jobs.filter(j=>!jobPaymentState(j).jobPaid||openJobIds.has(j.id));
       const selectedJob=payJob?jobs.find(j=>j.id===payJob):null;
       const selCustomer=selectedJob?customers.find(c=>c.id===selectedJob.customer):null;
-      const selItems=selectedJob?getJobItems(selectedJob.id):[];
       const selFinancials=selectedJob?getJobFinancials(selectedJob.id):{totalRevenue:0};
-      const invoicedAmt=selItems.reduce((s,i)=>s+(i.unitPrice||0)*i.qtyInvoiced,0);
-      const outstandingAmt=selFinancials.totalRevenue-(selectedJob?.paidAmount||0);
-
-
-      // Outstanding invoices for selected job
       const invDocNum=selectedJob?stableNum('INV-',selectedJob.id,selectedJob.customer):'';
-      // Oct 24 2026: show what is still DUE, not the job total. Each invoice on file is its own row with
-      // its open balance (recorded payments applied oldest first, same as the Invoices tab); with no
-      // invoice on file, one row for the job less what has been paid on it.
-      const selPaid=selectedJob?jobPaidTotal(selectedJob.id):0;
-      const selBalance=selectedJob?Math.max(0,(selFinancials.totalRevenue||0)-selPaid):0;
-      const selRecs=selectedJob?invoicesForJob(selectedJob.id).slice().sort((a,b)=>String(a.date||'').localeCompare(String(b.date||''))||String(a.invoiceNum||'').localeCompare(String(b.invoiceNum||''))):[];
-      const selAlloc=allocateInvoicePayments(selRecs,selPaid,!!selectedJob&&selectedJob.paymentStatus==='paid');
-      // Payment rows use only invoice evidence, never the project's scheduling date or today's date.
-      const paymentInvoiceDue=(record)=>resolveInvoiceDates({invoiceNum:record.invoiceNum,docNum:record.docNum,record},docStatuses,selectedJob.terms,'').dueDate;
-      const legacyLineDates=selectedJob&&!selRecs.length?[...new Set(selItems.filter(item=>Number(item.qtyInvoiced)>0).map(item=>item.invoiceDate).filter(isBusinessDate))]:[];
-      const legacyInvoiceDate=legacyLineDates.length===1?legacyLineDates[0]:'';
-      const outstanding=!selectedJob?[]:selRecs.length?selRecs.map(r=>({description:'Invoice #'+r.invoiceNum+' - '+selectedJob.name,dueDate:paymentInvoiceDue(r),amount:invoiceAmount(r),balance:(selAlloc[r.sopId||r.id]||{open:0}).open,invoiceNum:r.invoiceNum,jobId:selectedJob.id})).filter(x=>x.balance>0.005):[{description:'Invoice '+invDocNum+' - '+selectedJob.name,dueDate:paymentInvoiceDue({invoiceNum:invDocNum,docNum:invDocNum,date:legacyInvoiceDate}),amount:invoicedAmt||selFinancials.totalRevenue,balance:Math.max(0,(invoicedAmt||selFinancials.totalRevenue)-selPaid),invoiceNum:invDocNum,jobId:selectedJob.id}];
+      const selPaid=selectedJob?jobPaymentState(selectedJob).paid:0;
+      const outstanding=currentOpenInvoices.filter(r=>r.job.id===selectedJob?.id).map(r=>({description:'Invoice '+(r.record.sopId?'#':'')+r.invoiceNum+' - '+r.job.name,dueDate:r.dueDate,amount:invoiceAmount(r.record),balance:r.open,invoiceNum:r.invoiceNum,jobId:r.job.id}));
+      const selBalance=outstanding.reduce((sum,r)=>sum+r.balance,0);
 
 
       const handleRecord=()=>{
@@ -6761,9 +6762,9 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
 
       return <div style={{display:"flex",flexDirection:"column",gap:16}}>
         <div style={{display:"grid",gridTemplateColumns:"repeat(auto-fit,minmax(130px,1fr))",gap:12}} className="resp-grid-4">
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL RECEIVED</div><div style={{fontSize:22,fontWeight:800,color:"#34d399",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalReceived)}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>{paymentRecords.length} payment{paymentRecords.length!==1?'s':''}</div></Card>
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>OUTSTANDING</div><div style={{fontSize:22,fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(unpaidJobs.reduce((s,j)=>s+getJobFinancials(j.id).totalRevenue,0))}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>{unpaidJobs.length} job{unpaidJobs.length!==1?'s':''}</div></Card>
-          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>PAID JOBS</div><div style={{fontSize:22,fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace"}}>{jobs.filter(j=>j.paymentStatus==='paid').length}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>of {jobs.length} total</div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>TOTAL RECEIVED</div><div style={{fontSize:22,fontWeight:800,color:"#34d399",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(totalReceived)}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>{receivedPayments.length} payment{receivedPayments.length!==1?'s':''}</div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>OUTSTANDING</div><div style={{fontSize:22,fontWeight:800,color:"#fbbf24",fontFamily:"'JetBrains Mono',monospace"}}>{fmt(currentOpenInvoices.reduce((s,r)=>s+r.open,0))}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>{openJobIds.size} job{openJobIds.size!==1?'s':''}</div></Card>
+          <Card style={{padding:14,textAlign:"center"}} hover><div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>PAID JOBS</div><div style={{fontSize:22,fontWeight:800,color:"#2dd4bf",fontFamily:"'JetBrains Mono',monospace"}}>{jobs.filter(j=>jobPaymentState(j).jobPaid&&!openJobIds.has(j.id)).length}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>of {jobs.length} total</div></Card>
           <Card style={{padding:14,textAlign:"center",cursor:"pointer",border:"1px solid #a78bfa20"}} hover onClick={syncStripePayments}><div style={{fontSize:10,color:"#a78bfa",fontWeight:600,letterSpacing:2,marginBottom:4}}>STRIPE SYNC</div><div style={{fontSize:14,fontWeight:800,color:stripeLoading?"#a78bfa":"#f0f0f0"}}>{stripeLoading?"Checking...":"Sync Payments"}</div><div style={{fontSize:11,color:"#a3a3a3",marginTop:4}}>check for online payments</div></Card>
         </div>
 
@@ -6786,7 +6787,7 @@ body{font-family:'Arial',sans-serif;color:#111;width:8.5in;margin:0 auto}
             <Card style={{padding:16,background:"#0a0a0a",textAlign:"right"}}>
               <div style={{fontSize:10,color:"#737373",fontWeight:600,letterSpacing:2,marginBottom:4}}>AMOUNT RECEIVED</div>
               <input value={payAmt} onChange={e=>setPayAmt(e.target.value)} type="number" placeholder="0.00" style={{...inputStyle,fontSize:28,fontWeight:800,textAlign:"right",fontFamily:"'JetBrains Mono',monospace",color:"#34d399",background:"transparent",border:"none",borderBottom:"2px solid #34d39930",borderRadius:0,padding:"4px 0",width:"100%"}}/>
-              {selectedJob&&<div style={{fontSize:12,color:"#a3a3a3",marginTop:8}}>Balance due on this project: <span style={{color:"#fbbf24",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(selBalance)}</span><div style={{fontSize:11,color:"#737373",marginTop:2,fontFamily:"'JetBrains Mono',monospace"}}>Project total {fmt(selFinancials.totalRevenue)} &gt;&gt; paid so far {fmt(selPaid)}</div></div>}
+              {selectedJob&&<div style={{fontSize:12,color:"#a3a3a3",marginTop:8}}>Open invoice balance: <span style={{color:"#fbbf24",fontWeight:700,fontFamily:"'JetBrains Mono',monospace"}}>{fmt(selBalance)}</span><div style={{fontSize:11,color:"#737373",marginTop:2,fontFamily:"'JetBrains Mono',monospace"}}>Project total {fmt(selFinancials.totalRevenue)} &gt;&gt; paid so far {fmt(selPaid)}</div></div>}
             </Card>
           </div>
 
