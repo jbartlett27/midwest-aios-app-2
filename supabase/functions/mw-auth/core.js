@@ -1,12 +1,11 @@
 // MIDWEST SIGN-IN SERVICE >> the rules, with no platform code in them, so the same file runs in the Supabase function
 // (index.ts) and in the offline test (tests/reliability/sign-in-service-test.mjs).
 //
-// It answers five questions and hands back a one hour database login for the right person:
+// It answers four questions and hands back a one hour database login for the right person:
 //   password   username and password           (public.mw_login checks it; this service counts the tries)
 //   session    a 30 day Midwest session        (what a signed-in tab already holds, so nobody has to sign in again)
 //   passkey    Face ID, Touch ID or a passkey  (WebAuthn level 2, ported from DYFRENT api/_passkey.js)
 //   clerk      a linked Google/Apple sign-in   (only the people in mw_clerk_links; signing in never adds anyone)
-//   ai         the AI that builds the app, view only (a one-time code from the database console; 20261231235000_ai_check_sign_in.sql)
 // and one for the app's own server (the public planner, the daily task reminders): server, proven by the signed token
 // Vercel gives each production function call. No password or key is stored anywhere for it.
 //
@@ -216,12 +215,6 @@ export async function handle(deps, op, body, ip) {
     return c ? ok({ token: await deps.token({ id: null }) }) : no(401, 'Not the Midwest server.');
   }
 
-  if (op === 'ai') {
-    if (!(await gate('ai:' + ip, 10))) return LIMIT();
-    const user = await deps.rpc('mw_ai_open', { p_code: str(b.code, 64), p_ip: ip });
-    return user ? ok({ user, token: await deps.token({ id: null, ai: true }) }) : no(401, 'That code is used up, too old, or AI checks are switched off.', 'code');
-  }
-
   // ── passkeys ──
   const take = async (challenge, purpose, userId) => {
     const [row] = await deps.rest('DELETE', 'mw_passkey_challenges?id=eq.' + (await challengeId(challenge)) + '&purpose=eq.' + purpose + '&expires_at=gt.' + enc(new Date(deps.now()).toISOString()));
@@ -263,13 +256,7 @@ export async function handle(deps, op, body, ip) {
 
   // Everything below is for the person whose session this is.
   const me = await deps.rpc('mw_session_user', { p_session: str(b.session, 64) });
-  if (!me || !me.id) {
-    // Not a person. An AI visit may stay signed in and sign out, and nothing else: it has no passkeys and no password.
-    const ai = ['session', 'signout'].includes(op) ? await deps.rpc('mw_ai_session', { p_session: str(b.session, 64) }) : null;
-    if (!ai) return EXPIRED();
-    if (op === 'signout') { await deps.rpc('mw_ai_close', { p_session: b.session }); return ok({}); }
-    return ok({ user: ai, token: await deps.token({ id: null, ai: true }) });
-  }
+  if (!me || !me.id) return EXPIRED();
   const creds = () => credsOf(me.id);
   const status = async () => { const list = await creds(); return ok({ twoStep: !(await passwordAlone(me.id, list)), passkeys: list.map((c) => ({ id: c.id, label: c.label, method: c.method, provider: c.provider, synced: c.backed_up, createdAt: c.created_at, lastUsedAt: c.last_used_at })) }); };
   // Adding or removing a way in. The password counts only while it still opens the login alone: where it is half of the

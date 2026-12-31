@@ -19,7 +19,7 @@ begin
     raise sqlstate 'PT401' using message = 'Sign in again.', hint = 'mw_signin';
   end if;
 end $$;
-drop function public.mw_ai_open(text, text), public.mw_ai_session(text), public.mw_ai_close(text);
+drop function public.mw_ai_open(text, text), public.mw_ai_close(text);
 drop function mw_private.ai_code(text), mw_private.ai_access(boolean), mw_private.ai_visit_open(), mw_private.ai_user();
 drop index public.mw_identities_one_ai;
 alter table public.mw_identities drop constraint mw_identities_kind_check;

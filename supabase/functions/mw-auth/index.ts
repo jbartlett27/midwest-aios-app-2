@@ -28,19 +28,18 @@ async function fetchJson(url: string) {
   const value = await r.json(); keys.set(url, { at: Date.now(), value }); return value;
 }
 
-// A one hour database login for one Midwest user (or for the app's own server, or an AI check). The login has no password
-// and an address nothing can be mailed to: this function is the only way to get one. The refresh token is not handed out.
-async function token(user: { id: string | null; ai?: boolean }) {
-  const kind = user.id ? 'user' : user.ai ? 'ai' : 'server';
-  const email = (user.id ? 'u-' + user.id.toLowerCase().replace(/[^a-z0-9]/g, (c) => '-' + c.charCodeAt(0).toString(16) + '-') : kind === 'ai' ? 'ai-check' : 'server') + '@login.midwestaios.invalid';
-  const where = user.id ? 'user_id=eq.' + encodeURIComponent(user.id) : 'kind=eq.' + kind;
+// A one hour database login for one Midwest user (or for the app's own server). The login has no password and an address
+// nothing can be mailed to: this function is the only way to get one. The refresh token is not handed out.
+async function token(user: { id: string | null }) {
+  const email = (user.id ? 'u-' + user.id.toLowerCase().replace(/[^a-z0-9]/g, (c) => '-' + c.charCodeAt(0).toString(16) + '-') : 'server') + '@login.midwestaios.invalid';
+  const where = user.id ? 'user_id=eq.' + encodeURIComponent(user.id) : 'kind=eq.server';
   if (!(await rest('GET', 'mw_identities?' + where + '&select=auth_uid')).length) {
     let uid: string | null = await rpc('mw_auth_uid', { p_email: email });
     if (!uid) {
-      try { uid = (await call('POST', '/auth/v1/admin/users', { email, email_confirm: true, app_metadata: { midwest: user.id || kind } })).id; }
+      try { uid = (await call('POST', '/auth/v1/admin/users', { email, email_confirm: true, app_metadata: { midwest: user.id || 'server' } })).id; }
       catch (_e) { uid = await rpc('mw_auth_uid', { p_email: email }); }
     }
-    await call('POST', '/rest/v1/mw_identities?on_conflict=auth_uid', { auth_uid: uid, user_id: user.id, kind }, { Prefer: 'resolution=ignore-duplicates' });
+    await call('POST', '/rest/v1/mw_identities?on_conflict=auth_uid', { auth_uid: uid, user_id: user.id, kind: user.id ? 'user' : 'server' }, { Prefer: 'resolution=ignore-duplicates' });
   }
   // Two tabs asking at the same moment replace each other's one-time code, so a lost code is simply asked for again.
   for (let i = 0; ; i++) {

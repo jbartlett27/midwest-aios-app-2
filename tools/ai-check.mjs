@@ -19,18 +19,18 @@ if (!/^[0-9a-f]{64}$/.test(code)) { console.error('Set MW_AI_CODE to a fresh one
 fs.mkdirSync(out, { recursive: true });
 
 const browser = await chromium.launch(); const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-const problems = []; let opened = false;
+const problems = []; let session = '';
 page.on('pageerror', (e) => problems.push('page error: ' + e.message.slice(0, 200)));
 page.on('response', (r) => { if (r.status() >= 400) problems.push(r.status() + ' ' + r.request().method() + ' ' + r.url().split('?')[0]); });
-const auth = (body) => page.evaluate(async ([url, key, b]) => { const r = await fetch(url, { method: 'POST', headers: { apikey: key, Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(b) }); return { status: r.status, ...(await r.json()) }; }, [SB + '/functions/v1/mw-auth', ANON, body]);
+const visit = async (body) => { const r = await page.request.post(SB + '/functions/v1/mw-ai', { headers: { apikey: ANON, Authorization: 'Bearer ' + ANON }, data: body }); return { status: r.status(), ...(await r.json()) }; };
 const shot = async (name) => { const f = path.join(out, name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.png'); await page.screenshot({ path: f }); console.log('picture ' + f); };
 const open = async (name) => { await page.getByText(name, { exact: true }).first().click(); await page.waitForTimeout(1500); };
 let failed = false;
 try {
   await page.goto(site, { waitUntil: 'domcontentloaded' });
-  const a = await auth({ op: 'ai', code }); if (!a.ok) throw new Error('sign-in ' + a.status + ': ' + a.error);
-  opened = true;
-  await page.evaluate((u) => sessionStorage.setItem('mw_user', JSON.stringify(u)), a.user);
+  const a = await visit({ op: 'open', code }); if (!a.ok) throw new Error('sign-in ' + a.status + ': ' + a.error);
+  session = a.user.session;
+  await page.evaluate(([u, jwt, until]) => { sessionStorage.setItem('mw_user', JSON.stringify(u)); sessionStorage.setItem('mw_login', JSON.stringify({ jwt, session: u.session, until })); }, [a.user, a.token.access_token, Date.now() + 58 * 60 * 1000]);
   await page.reload({ waitUntil: 'domcontentloaded' });
   await page.getByText('Dashboard', { exact: true }).first().waitFor({ timeout: 45000 }); await page.waitForTimeout(3000);
   console.log('signed in as ' + a.user.name);
@@ -46,7 +46,7 @@ try {
   if (steps) await (await import(pathToFileURL(path.resolve(steps)))).default({ page, shot, open });
 } catch (e) { failed = true; console.error('FAILED ' + e.message); await shot('failed').catch(() => {}); }
 finally {
-  if (opened) { const session = await page.evaluate(() => { try { return JSON.parse(sessionStorage.getItem('mw_user')).session; } catch (e) { return ''; } }).catch(() => ''); if (session) console.log('signed out ' + (await auth({ op: 'signout', session }).catch(() => ({}))).ok); }
+  if (session) console.log('visit closed ' + (await visit({ op: 'close', session }).catch(() => ({}))).ok);
   await browser.close();
 }
 console.log(problems.length ? 'problems:\n' + [...new Set(problems)].join('\n') : 'no errors reported by the page');

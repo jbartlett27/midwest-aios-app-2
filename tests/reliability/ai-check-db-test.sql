@@ -9,22 +9,21 @@ begin
   s := public.mw_ai_open(c, '9.9.9.9'); assert s ->> 'id' = 'AI-CHECK' and s ->> 'session' ~ '^[0-9a-f]{64}$', 'opens';
   assert public.mw_ai_open(c, 'ip') is null, 'once only';
   assert not exists (select 1 from public.mw_ai_visits where code_hash = c or session_hash = s ->> 'session'), 'only hashes are kept';
-  assert public.mw_ai_session(s ->> 'session') ->> 'id' = 'AI-CHECK' and public.mw_ai_session(c) is null and public.mw_ai_session(null) is null, 'session';
   c2 := mw_private.ai_code('too late'); update public.mw_ai_visits set code_until = now() where purpose = 'too late'; assert public.mw_ai_open(c2, 'ip') is null, 'a late code';
   insert into public.mw_identities (auth_uid, kind) values (uid, 'ai');
   perform set_config('request.jwt.claims', jsonb_build_object('sub', uid, 'role', 'authenticated', 'iat', extract(epoch from now())::bigint + 1)::text, true);
   assert mw_private.member() = 'ai' and public.mw_me() ->> 'role' = 'ai' and public.mw_me() ->> 'id' is null, 'member';
   -- the switch ends it at once
-  perform mw_private.ai_access(false); assert mw_private.member() is null and public.mw_ai_session(s ->> 'session') is null, 'switched off';
+  perform mw_private.ai_access(false); assert mw_private.member() is null, 'switched off';
   begin perform mw_private.ai_code('while off'); raise 'not refused'; exception when others then assert sqlerrm like '%switched off%', sqlerrm; end;
   perform mw_private.ai_access(true); assert mw_private.member() is null, 'on again does not revive a visit';
   s := public.mw_ai_open(mw_private.ai_code('second visit'), 'ip'); perform public.mw_ai_close(s ->> 'session'); assert mw_private.member() is null, 'signed out';
-  s := public.mw_ai_open(mw_private.ai_code('third visit'), 'ip'); update public.mw_ai_visits set session_until = now() where purpose = 'third visit'; assert mw_private.member() is null and public.mw_ai_session(s ->> 'session') is null, 'two hours are up';
+  s := public.mw_ai_open(mw_private.ai_code('third visit'), 'ip'); update public.mw_ai_visits set session_until = now() where purpose = 'third visit'; assert mw_private.member() is null, 'the hour is up';
   s := public.mw_ai_open(mw_private.ai_code('fourth visit'), 'ip'); assert mw_private.member() = 'ai', 'open for the checks below';
   -- nobody outside can make a code, throw the switch or read the visits
   foreach f in array array['mw_private.ai_code(text)', 'mw_private.ai_access(boolean)'] loop
     assert not has_function_privilege('anon', f, 'execute') and not has_function_privilege('authenticated', f, 'execute') and not has_function_privilege('service_role', f, 'execute'), f; end loop;
-  foreach f in array array['public.mw_ai_open(text,text)', 'public.mw_ai_session(text)', 'public.mw_ai_close(text)'] loop
+  foreach f in array array['public.mw_ai_open(text,text)', 'public.mw_ai_close(text)'] loop
     assert not has_function_privilege('anon', f, 'execute') and not has_function_privilege('authenticated', f, 'execute') and has_function_privilege('service_role', f, 'execute'), f; end loop;
   foreach f in array array['public.mw_ai_visits', 'public.mw_ai_switch'] loop
     assert not has_table_privilege('authenticated', f, 'select,insert,update,delete') and not has_table_privilege('anon', f, 'select,insert,update,delete'), f; end loop;

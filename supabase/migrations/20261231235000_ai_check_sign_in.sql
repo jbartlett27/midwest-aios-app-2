@@ -3,10 +3,11 @@
 --
 --   No password and no stored key. Someone who already has the Midwest database console asks it for a code:
 --       select mw_private.ai_code('what I am checking');
---   The code works once, within five minutes. The sign-in service swaps it for a visit of at most two hours.
+--   The code works once, within five minutes. A small service of its own (supabase/functions/mw-ai) swaps it for a visit
+--   of at most an hour. The staff sign-in service is not changed.
 --   Only hashes are kept. The public key, staff and the app's own server cannot make a code.
 --
---   Every visit is a row in mw_ai_visits: why, when, from where, when it was last used, when it ended.
+--   Every visit is a row in mw_ai_visits: why, when, from where, when it ended.
 --   Off, at once, ending any open visit:   select mw_private.ai_access(false);      On again: true.
 --
 -- Why it cannot change anything: mw_pre_request() turns the whole request read only in Postgres before anything else runs,
@@ -32,7 +33,6 @@ create table public.mw_ai_visits (
   opened_ip     text,
   session_hash  text unique,
   session_until timestamptz,
-  last_seen_at  timestamptz,
   ended_at      timestamptz
 );
 alter table public.mw_ai_switch enable row level security;
@@ -75,13 +75,13 @@ create function mw_private.ai_user() returns jsonb language sql immutable set se
 $$;
 revoke all on function mw_private.ai_user() from public, anon, authenticated, service_role;
 
--- For the sign-in service.
+-- For mw-ai.
 create function public.mw_ai_open(p_code text, p_ip text) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare tok text := encode(extensions.gen_random_bytes(32), 'hex'); fresh boolean := not mw_private.ai_visit_open(); n integer;
 begin
-  update public.mw_ai_visits set opened_at = now(), last_seen_at = now(), opened_ip = left(p_ip, 64),
-      session_hash = encode(extensions.digest(tok, 'sha256'), 'hex'), session_until = now() + interval '2 hours'
+  update public.mw_ai_visits set opened_at = now(), opened_ip = left(p_ip, 64),
+      session_hash = encode(extensions.digest(tok, 'sha256'), 'hex'), session_until = now() + interval '1 hour'
     where p_code ~ '^[0-9a-f]{64}$' and code_hash = encode(extensions.digest(p_code, 'sha256'), 'hex')
       and code_until > now() and opened_at is null and ended_at is null and (select is_on from public.mw_ai_switch);
   get diagnostics n = row_count;
@@ -90,23 +90,13 @@ begin
   if fresh then update public.mw_identities set tokens_after = now() where kind = 'ai'; end if;
   return mw_private.ai_user() || jsonb_build_object('session', tok);
 end $$;
-create function public.mw_ai_session(p_session text) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-declare n integer;
-begin
-  update public.mw_ai_visits set last_seen_at = now()
-    where p_session ~ '^[0-9a-f]{64}$' and session_hash = encode(extensions.digest(p_session, 'sha256'), 'hex')
-      and session_until > now() and ended_at is null and (select is_on from public.mw_ai_switch);
-  get diagnostics n = row_count;
-  return case when n = 1 then mw_private.ai_user() end;
-end $$;
 create function public.mw_ai_close(p_session text) returns void
 language sql security definer set search_path = '' as $$
   update public.mw_ai_visits set ended_at = now()
     where p_session ~ '^[0-9a-f]{64}$' and session_hash = encode(extensions.digest(p_session, 'sha256'), 'hex') and ended_at is null
 $$;
-revoke all on function public.mw_ai_open(text, text), public.mw_ai_session(text), public.mw_ai_close(text) from public, anon, authenticated;
-grant execute on function public.mw_ai_open(text, text), public.mw_ai_session(text), public.mw_ai_close(text) to service_role;
+revoke all on function public.mw_ai_open(text, text), public.mw_ai_close(text) from public, anon, authenticated;
+grant execute on function public.mw_ai_open(text, text), public.mw_ai_close(text) to service_role;
 
 -- Who is asking. New answer: 'ai', only while a visit is open and the switch is on.
 create or replace function mw_private.member() returns text
@@ -115,12 +105,6 @@ language sql stable security definer set search_path = '' as $$
     from public.mw_identities i left join public.users u on u.id = i.user_id
    where i.auth_uid = (select auth.uid())
      and coalesce((auth.jwt() ->> 'iat')::bigint, 0) >= floor(extract(epoch from i.tokens_after))
-$$;
-create or replace function public.mw_me() returns jsonb
-language sql stable security definer set search_path = '' as $$
-  select case when mw_private.member() is null then null else (
-    select jsonb_build_object('kind', i.kind, 'role', mw_private.member(), 'id', u.id, 'name', u.name, 'username', u.username)
-      from public.mw_identities i left join public.users u on u.id = i.user_id where i.auth_uid = (select auth.uid())) end
 $$;
 -- Read only for the visitor. Postgres does not let a transaction go back to writing once it has read something.
 create or replace function public.mw_pre_request() returns void
