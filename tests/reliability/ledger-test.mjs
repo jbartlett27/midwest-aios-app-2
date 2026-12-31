@@ -1,8 +1,8 @@
 import fs from 'node:fs';import {parse} from '@babel/parser';import {build} from 'esbuild';import {createRequire} from 'node:module';import assert from 'node:assert/strict';
 const source=fs.readFileSync('../../src/App.jsx','utf8');const ast=parse(source,{sourceType:'module',plugins:['jsx']});
-const names=['parseInvoiceRecords','invoiceLineTotal','invoiceAmount','allocateInvoicePayments','overdueInvoiceRows'];
+const names=['parseInvoiceRecords','invoiceLineTotal','invoiceAmount','allocateInvoicePayments','openInvoiceRows','overdueInvoiceRows'];
 const nodes=ast.program.body.filter(n=>n.type==='FunctionDeclaration'?names.includes(n.id.name):n.type==='VariableDeclaration'&&n.declarations.some(d=>names.includes(d.id.name)));
-assert.equal(nodes.length,5);let exact=nodes.map(n=>source.slice(n.start,n.end)).join('\n');
+assert.equal(nodes.length,6);let exact=nodes.map(n=>source.slice(n.start,n.end)).join('\n');
 if(process.argv.includes('--mutant'))exact=exact.replace('Math.max(0,Number(paidTotal)||0)','0');
 fs.writeFileSync('ledger-extracted.js',"import {isBusinessDate} from '../../src/businessDate.js';\nimport {resolveInvoiceDates} from '../../src/invoiceDates.js';\n"+exact+'\nexport {overdueInvoiceRows};');
 await build({entryPoints:['ledger-extracted.js'],bundle:true,platform:'node',format:'cjs',outfile:'ledger.cjs'});const {overdueInvoiceRows}=createRequire(import.meta.url)('./ledger.cjs');
