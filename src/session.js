@@ -37,10 +37,16 @@ export async function authCall(op, body) {
 // How long a login lasts is read from the login itself and counted on this computer's own clock, so a clock that is
 // wrong does not matter.
 let login = null, renewing = null;
+// When the sign-in service cannot answer (it is down or slow), every open tab would otherwise ask again at once and keep
+// asking, which only adds to the load. So after a failed renewal this tab waits a little before asking again: 5 seconds,
+// then 10, 20, and at most 30. A renewal that works, a new sign-in, or signing out ends the wait (Dec 31 2026).
+const PAUSE_FIRST = 5000, PAUSE_MOST = 30000;
+let pause = { until: 0, ms: 0, error: '' };
 const lifeOf = (jwt) => { try { const p = JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))); return Math.max(0, (p.exp - p.iat) * 1000); } catch (e) { return 0; } };
 const listeners = new Set();
 export const onLogin = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 function keep(jwt, session) {
+  pause = { until: 0, ms: 0, error: '' };
   login = { jwt, session, until: Date.now() + lifeOf(jwt) }; store.set(LOGIN_KEY, login);
   listeners.forEach((fn) => { try { fn(jwt); } catch (e) { } });
 }
@@ -49,19 +55,21 @@ export function openSession(answer) {
   const u = answer.user; store.set(USER_KEY, u); keep(answer.token.access_token, u.session); return u;
 }
 export function closeSession() {
-  const session = sessionToken(); login = null; renewing = null; store.set(USER_KEY, null); store.set(LOGIN_KEY, null);
+  const session = sessionToken(); login = null; renewing = null; pause = { until: 0, ms: 0, error: '' }; store.set(USER_KEY, null); store.set(LOGIN_KEY, null);
   if (session) authCall('signout', { session });
 }
 export async function freshLogin(force) {
   const session = sessionToken(); if (!session) throw new Error('not signed in');
   if (!login) login = store.get(LOGIN_KEY);
   if (!force && login && login.session === session && login.until - EARLY_MS > Date.now()) return login.jwt;
+  if (!renewing && pause.until > Date.now()) throw new Error(pause.error);
   if (!renewing) {
     const mine = (async () => {
       const a = await authCall('session', { session });
       if (sessionToken() !== session) throw new Error('signed out');
       if (a.ok && a.token) { keep(a.token.access_token, session); return a.token.access_token; }
       if (a.http === 401 && a.code === 'signin') { closeSession(); window.dispatchEvent(new Event(SIGNED_OUT)); }
+      else { const ms = Math.min(pause.ms ? pause.ms * 2 : PAUSE_FIRST, PAUSE_MOST); pause = { until: Date.now() + ms, ms, error: a.error || 'Sign-in could not finish just now. Try again.' }; }
       throw new Error(a.error || 'sign-in');
     })();
     renewing = mine; const done = () => { if (renewing === mine) renewing = null; }; mine.then(done, done);

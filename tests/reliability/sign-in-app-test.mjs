@@ -6,6 +6,9 @@ const M=[
  ['an outside 401 is not repeated','src/session.js',"r.headers.get('x-mw-signin') === '1'","true"],
  ['many calls share one renewal','src/session.js','if (!renewing) {','{'],
  ['an ended session signs out','src/session.js','window.dispatchEvent(new Event(SIGNED_OUT))',''],
+ ['a down sign-in service is not asked nonstop','src/session.js',"if (!renewing && pause.until > Date.now()) throw new Error(pause.error);",""],
+ ['the wait grows after each failure','src/session.js',"pause.ms ? pause.ms * 2 : PAUSE_FIRST","PAUSE_FIRST"],
+ ['a working renewal ends the wait','src/session.js',"  pause = { until: 0, ms: 0, error: '' };\n  login =","  login ="],
  ['a tab with no session signs in again','src/session.js',"typeof u.session !== 'string' || !u.session","false"],
  ['the doors need a person','api/_staff.js','if (person) return person;','return person || {};'],
  ['the public key is not a person','api/_staff.js',"if (!token || token === ANON) return { person: null };","if (!token) return { person: null };"],
@@ -58,6 +61,20 @@ const S=require('./sign-in-bundle.cjs');
  globalThis.fetch=async()=>json(401,{ok:false,error:'Invalid username or password'});assert.deepEqual(await S.db.loginUser('a','b'),{error:'Invalid username or password'});
  globalThis.fetch=async()=>{throw new Error('x')};assert.match((await S.db.loginUser('a','b')).error,/offline/);
 }
+// 1b. When the sign-in service is down, a tab waits before asking again instead of asking nonstop (Dec 31 2026).
+{let asks=0,down=true,now=1e12;const realNow=Date.now;Date.now=()=>now;
+ globalThis.fetch=async(url,o)=>{if(url.endsWith('/mw-auth')){const b=JSON.parse(o.body);if(b.op==='signout')return json(200,{ok:true});asks++;return down?json(503,{ok:false,code:'down',error:'Sign-in could not finish just now. Try again.'}):json(200,{ok:true,token:{access_token:jwt(90)}})}return json(200,[])};
+ S.openSession({user:{id:'U',session:'p1'},token:{access_token:jwt(80,60)}});
+ await assert.rejects(S.authFetch(S.SB+'/rest/v1/jobs'),/could not finish/);assert.equal(asks,1);
+ for(let i=0;i<20;i++)await assert.rejects(S.authFetch(S.SB+'/rest/v1/jobs'),/could not finish/);assert.equal(asks,1,'twenty calls right after a failure do not ask the down service again');
+ now+=5001;await assert.rejects(S.freshLogin());assert.equal(asks,2,'after 5 seconds it asks once more');
+ now+=5001;await assert.rejects(S.freshLogin());assert.equal(asks,2,'then it waits longer: 10 seconds');now+=5000;await assert.rejects(S.freshLogin());assert.equal(asks,3);
+ now+=20001;await assert.rejects(S.freshLogin());now+=30001;await assert.rejects(S.freshLogin());now+=30001;await assert.rejects(S.freshLogin());assert.equal(asks,6,'never more than once in 30 seconds');
+ now+=29000;await assert.rejects(S.freshLogin());assert.equal(asks,6);
+ down=false;now+=1001;const r=await S.authFetch(S.SB+'/rest/v1/jobs');assert.equal(r.status,200,'once the service is back the next call works');assert.equal(asks,7);
+ S.openSession({user:{id:'U',session:'p1'},token:{access_token:jwt(81,60)}});down=true;await assert.rejects(S.freshLogin());now+=5001;await assert.rejects(S.freshLogin());assert.equal(asks,9,'after a good renewal the wait starts again at 5 seconds');
+ S.closeSession();S.openSession({user:{id:'U',session:'p2'},token:{access_token:jwt(82,60)}});await assert.rejects(S.freshLogin());assert.equal(asks,10,'a new sign-in does not inherit the wait');
+ Date.now=realNow;S.closeSession();}
 // 2. The doors.
 {const res=()=>({code:0,body:null,h:{},setHeader(k,v){this.h[k]=v},status(c){this.code=c;return this},json(b){this.body=b;return this},end(){return this},write(){}});
  Object.assign(process.env,{RESEND_API_KEY:'x',ANTHROPIC_API_KEY:'x',STRIPE_SECRET_KEY:'x',PLAID_CLIENT_ID:'x',PLAID_SECRET:'x'});let outside=0,asked=[];
