@@ -13,6 +13,9 @@ const M = [
   ['a reset without proof', "if (!(await proven(true))) return askAgain();\n    return ok({ removed", 'return ok({ removed'],
   ['the master is reset', "if (id === 'USR-000')", 'if (false)'],
   ['off stays off after a new setup', 'if (!(await creds()).length) await', 'if (false) await'],
+  ['an AI visit does more than look', "['session', 'signout'].includes(op) ?", 'true ?'],
+  ['an AI visit gets the server login', 'token: await deps.token({ id: null, ai: true }) }) : no(', 'token: await deps.token({ id: null }) }) : no('],
+  ['AI codes can be guessed at speed', "if (!(await gate('ai:' + ip, 10))) return LIMIT();", ''],
   ['Google skips the passkey', 'return firstHalf(link.user_id);', 'return open(link.user_id);'],
 ];
 if (process.argv.includes('--count')) { console.log(M.length); process.exit(); }
@@ -50,7 +53,8 @@ class Phone {
 function world() {
   const t = { mw_passkeys: [], mw_passkey_challenges: [], mw_password_alone: [], mw_clerk_links: [{ clerk_sub: 'user_j', user_id: 'USR-000' }] };
   const users = { 'USR-000': { id: 'USR-000', username: 'master', name: 'Master Admin', role: 'admin', pw: 'm-pass' }, 'USR-003': { id: 'USR-003', username: 'lisa', name: 'Lisa', role: 'office', pw: 'l-pass' } };
-  const sessions = new Map(), gate = new Map(), w = { t, users, sessions, gate, clock: Date.UTC(2026, 11, 23), tokens: [], jwks: {}, fetched: [] };
+  const ai = { code: 'c'.repeat(64), session: '', ended: false }, AI = { id: 'AI-CHECK', role: 'admin', name: 'AI check (view only)' };
+  const sessions = new Map(), gate = new Map(), w = { t, users, sessions, gate, clock: Date.UTC(2026, 11, 23), ai, tokens: [], jwks: {}, fetched: [] };
   const out = (u) => { const { pw: _pw, ...x } = u; return x; };
   const open = (u) => { const s = randomBytes(32).toString('hex'); sessions.set(s, { id: u.id, at: w.clock }); return { ...out(u), session: s }; };
   const fns = {
@@ -59,6 +63,9 @@ function world() {
     mw_check_login: (a) => { const u = Object.values(users).find((x) => x.username === a.p_username && x.pw === a.p_password); return u ? out(u) : null; },
     mw_session_open: (a) => (users[a.p_user] ? open(users[a.p_user]) : null),
     mw_session_user: (a) => { const s = sessions.get(a.p_session); return s && users[s.id] ? { ...out(users[s.id]), session_age: Math.floor((w.clock - s.at) / 1000) } : null; },
+    mw_ai_open: (a) => { if (!ai.code || a.p_code !== ai.code) return null; ai.code = ''; ai.session = 'a'.repeat(64); return { ...AI, session: ai.session }; },
+    mw_ai_session: (a) => (ai.session && !ai.ended && a.p_session === ai.session ? { ...AI } : null),
+    mw_ai_close: () => { ai.ended = true; return null; },
     mw_session_close: (a) => { sessions.delete(a.p_session); return null; },
   };
   const rest = async (method, path, body) => {
@@ -73,7 +80,7 @@ function world() {
     throw new Error(method);
   };
   w.deps = { rpc: async (f, a) => { assert(fns[f], f); return fns[f](a); }, rest, now: () => w.clock,
-    token: async (u) => { w.tokens.push(u.id); return { access_token: 'jwt-for-' + (u.id || 'server'), expires_at: Math.floor(w.clock / 1000) + 3600 }; },
+    token: async (u) => { w.tokens.push(u.id); return { access_token: 'jwt-for-' + (u.id || (u.ai ? 'ai' : 'server')), expires_at: Math.floor(w.clock / 1000) + 3600 }; },
     fetchJson: async (url) => { w.fetched.push(url); return w.jwks[url] || null; },
     config: { rpId: 'midwestaios.com', rpName: 'Midwest AIOS', origins: ['https://midwestaios.com', 'https://www.midwestaios.com'], clerkIssuer: 'https://clerk.midwestaios.com', vercelIssuer: 'https://oidc.vercel.com/team', vercelAudience: 'https://vercel.com/team', vercelProject: 'prj_x' } };
   w.go = (op, body, ip = '1.1.1.1') => handle(w.deps, op, body, ip);
@@ -176,6 +183,15 @@ const tests = {
     const V = { iss: 'https://oidc.vercel.com/team', aud: 'https://vercel.com/team', project_id: 'prj_x', environment: 'production' }, server = async (b) => (await w.go('server', { oidc: jwt({ ...V, ...b }) }));
     const good = await server({}); assert.equal(good.status, 200); assert.equal(good.body.token.access_token, 'jwt-for-server'); assert(!good.body.user);
     for (const b of [{ project_id: 'prj_other' }, { environment: 'preview' }, { aud: 'x' }, { iss: 'https://oidc.vercel.com/other' }]) assert.equal((await server(b)).status, 401); assert.equal((await w.go('server', {})).status, 401);
+  },
+  async 'an AI check opens with a one-time code, looks, and can do nothing else'() {
+    const w = world(), code = w.ai.code; assert.equal((await w.go('ai', { code: 'x' })).status, 401); assert.equal((await w.go('ai', {})).status, 401);
+    const r = await w.go('ai', { code }); assert.equal(r.status, 200); assert.equal(r.body.token.access_token, 'jwt-for-ai'); assert.equal(r.body.user.id, 'AI-CHECK');
+    assert.equal((await w.go('ai', { code })).body.code, 'code', 'once only'); const session = r.body.user.session;
+    assert.equal((await w.go('session', { session })).body.token.access_token, 'jwt-for-ai');
+    for (const op of ['status', 'verify_begin', 'register_begin', 'register_finish', 'remove', 'two_step', 'reset']) { const x = await w.go(op, { session, on: false, user: 'USR-003', id: 'a'.repeat(20) }); assert.equal(x.status, 401, op); assert.equal(x.body.code, 'signin', op); }
+    assert.equal((await w.go('signout', { session })).status, 200); assert.equal((await w.go('session', { session })).status, 401);
+    const g = world(); for (let i = 0; i < 10; i++) await g.go('ai', { code: 'b'.repeat(64) }); assert.equal((await g.go('ai', { code })).status, 429);
   },
   async 'with a passkey set up, the right password is only half'() {
     const w = world(), p = new Phone(), q = new Phone(), first = await signIn(w), before = w.sessions.size; assert.equal((await enrol(w, first, p)).body.twoStep, true, 'on by default');
