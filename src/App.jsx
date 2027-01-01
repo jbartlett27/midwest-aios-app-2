@@ -10,7 +10,8 @@ import { ViewAsBanner, ViewAsPicker, ViewAsNetworkNote, effectiveUser, readViewA
 import { BrainPage, CommissionsPage, Customer360Page, DirectoryPage, ExitReadinessPage, FilesPage, FinancialsPage, NotesPage, PlaybookPage, ProspectsPage, SalesPortalPage, TasksPage, UserMgmtPage, Vendor360Page } from "./App2.jsx";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { db } from "./supabase.js";
-import { authFetch, authCall, openSession, closeSession, savedUser, SIGNED_OUT } from "./session.js";
+import { authFetch, authCall, openSession, closeSession, forgetSession, savedUser, SIGNED_OUT, OTHER_PERSON } from "./session.js";
+import { DISTRIBUTIONS_CATEGORY, PAYROLL_CATEGORY, jobIsInvoiced } from "./balanceSheet.js";
 import { openStaffLinks } from "./staffFiles.js";
 openStaffLinks();
 import { PasskeyButton, SecondStep, PasskeySetup, PasskeyManager, usePasskeys } from "./passkeys.jsx";
@@ -48,7 +49,7 @@ const DEFAULT_SOPS=[
 class ErrorBoundary extends React.Component {
   constructor(props){super(props);this.state={hasError:false,error:null}}
   static getDerivedStateFromError(error){return {hasError:true,error}}
-  render(){if(this.state.hasError)return <div style={{padding:40,background:"#000",color:"#f87171",fontFamily:"monospace",minHeight:"100vh"}}><h2 style={{color:"#f87171",marginBottom:12}}>App Error</h2><pre style={{whiteSpace:"pre-wrap",fontSize:12,color:"#fca5a5"}}>{this.state.error?.toString()}</pre><pre style={{whiteSpace:"pre-wrap",fontSize:11,color:"#737373",marginTop:12}}>{this.state.error?.stack}</pre><button onClick={()=>{sessionStorage.removeItem("mw_user");window.location.reload()}} style={{marginTop:20,padding:"10px 20px",background:"#2dd4bf",color:"#000",border:"none",borderRadius:8,cursor:"pointer"}}>Clear Session & Reload</button></div>;return this.props.children}
+  render(){if(this.state.hasError)return <div style={{padding:40,background:"#000",color:"#f87171",fontFamily:"monospace",minHeight:"100vh"}}><h2 style={{color:"#f87171",marginBottom:12}}>App Error</h2><pre style={{whiteSpace:"pre-wrap",fontSize:12,color:"#fca5a5"}}>{this.state.error?.toString()}</pre><pre style={{whiteSpace:"pre-wrap",fontSize:11,color:"#737373",marginTop:12}}>{this.state.error?.stack}</pre><button onClick={()=>{forgetSession();window.location.reload()}} style={{marginTop:20,padding:"10px 20px",background:"#2dd4bf",color:"#000",border:"none",borderRadius:8,cursor:"pointer"}}>Clear Session & Reload</button></div>;return this.props.children}
 }
 import{BarChart,Bar as RBar,XAxis,YAxis,Tooltip,ResponsiveContainer,LineChart,Line,PieChart,Pie,Cell}from"recharts";
 
@@ -1439,6 +1440,8 @@ function bankTxnAcctKey(rec) {
 function bankCategoryType(category, fallback) {
   const c = String(category == null ? '' : category);
   if (BANK_LIABILITY_CATEGORIES.includes(c)) return 'liability';
+  if (c === DISTRIBUTIONS_CATEGORY) return 'equity';
+  if (c === PAYROLL_CATEGORY) return 'expense';
   if (/^Revenue/.test(c)) return 'revenue';
   if (c === 'asset') return 'asset';
   if (c === 'liability') return 'liability';
@@ -1693,6 +1696,8 @@ function MidwestAIOSInner() {
 
   // The session ended somewhere else (30 days passed, the password was changed, the person was removed): say so, once.
   useEffect(()=>{const out=()=>{logout();setLoginError("Your sign-in has ended. Sign in again.")};window.addEventListener(SIGNED_OUT,out);return()=>window.removeEventListener(SIGNED_OUT,out)},[]);   // eslint-disable-line react-hooks/exhaustive-deps
+  // Another tab signed in, or signed in as someone else: open this tab again as that person, never half as each.
+  useEffect(()=>{const again=()=>window.location.reload();window.addEventListener(OTHER_PERSON,again);return()=>window.removeEventListener(OTHER_PERSON,again)},[]);
   const [passkeys, setPasskeys] = usePasskeys(signedInUser);
   const [page, setPage] = useState("dashboard");
   const [networkPilot, setNetworkPilot] = useNetworkPilot(signedInUser);   // DYFRENT Network tabs (issue 3): pilot logins only
@@ -2251,8 +2256,27 @@ function MidwestAIOSInner() {
 
 
   // --- MUTATORS (update state + save to Supabase) ------------
+  // One history save per job for a burst of line item changes (Dec 30 2026). Each change used to rewrite the job's whole
+  // history at once, and marking a large job's items queued so many writes on one row that sign-in timed out behind them.
+  // The entries wait in their own list, so a job reloaded from the database in between cannot drop them.
+  const trailTimers = useRef(new Map()), trailLogs = useRef(new Map()), jobsNow = useRef(jobs);
+  jobsNow.current = jobs;
+  const _saveTrail = (jobId) => {
+    clearTimeout(trailTimers.current.get(jobId)); trailTimers.current.delete(jobId);
+    const logs=trailLogs.current.get(jobId)||[]; trailLogs.current.delete(jobId);
+    const withLogs=(j)=>{const have=new Set((j.auditTrail||[]).map(a=>JSON.stringify(a)));return [...logs.filter(l=>!have.has(JSON.stringify(l))),...(j.auditTrail||[])].slice(0,200)};
+    const job=jobsNow.current.find(j=>j.id===jobId); if(!job||!logs.length)return;
+    db.patchJob(jobId,{auditTrail:withLogs(job)}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')});
+    setJobs(jp=>jp.map(j=>j.id===jobId?{...j,auditTrail:withLogs(j)}:j));
+  };
+  const _saveTrailSoon = (jobId, log) => {
+    trailLogs.current.set(jobId,[log,...(trailLogs.current.get(jobId)||[])]);
+    clearTimeout(trailTimers.current.get(jobId));
+    trailTimers.current.set(jobId, setTimeout(() => _saveTrail(jobId), 400));
+  };
+  useEffect(()=>{const now=()=>[...trailLogs.current.keys()].forEach(_saveTrail);window.addEventListener('pagehide',now);return()=>window.removeEventListener('pagehide',now)},[]);   // eslint-disable-line react-hooks/exhaustive-deps
   const updateLineItem = (id, u) => {
-    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);const nj={...j,auditTrail:trail};db.patchJob(jobId,{auditTrail:trail}).then(result=>{if(!result.ok)notify('Job history could not be saved. Reload before editing again.','error')});return nj})})},0)}} return updated; });
+    setLineItems(p => { const old=p.find(li=>li.id===id);const updated = p.map(li => li.id===id ? {...li,...u} : li); const item = updated.find(li=>li.id===id); if(item){db.saveLineItem(item);const changes=Object.keys(u).filter(k=>String(old?.[k])!==String(u[k]));if(changes.length>0){const log={time:new Date().toISOString(),type:"edit",entity:"lineItem",entityId:id,desc:(old?.description||"item"),fields:changes.map(k=>({field:k,from:old?.[k],to:u[k]}))};setTimeout(()=>{setJobs(jp=>{const jobId=item.jobId;return jp.map(j=>{if(j.id!==jobId)return j;const trail=[log,...(j.auditTrail||[])].slice(0,200);return {...j,auditTrail:trail}})});_saveTrailSoon(item.jobId,log)},0)}} return updated; });
   };
   let _liSeq=0;
   const addLineItem = item => {
@@ -2271,7 +2295,15 @@ function MidwestAIOSInner() {
     db.deleteLineItem(id);
   };
   const forceDeleteLineItem = (id) => { setLineItems(p => p.filter(li => li.id !== id)); db.deleteLineItem(id); };
+  // Moving a job to Invoiced does not invoice its line items, and receivables count only jobs with something invoiced.
+  const _warnNotInvoiced = (id, u) => {
+    const j=jobs.find(x=>x.id===id);
+    if(!u||u.phase!=='Invoiced'||!j||j.phase==='Invoiced'||(u.paymentStatus||j.paymentStatus)==='paid')return;
+    if(jobIsInvoiced(id,lineItems,parseInvoiceRecords(customSops)))return;
+    setTimeout(()=>notify((j.name||id)+' has no invoiced line items yet, so receivables leave it out. Mark its items invoiced or issue its invoice.','error'),0);
+  };
   const updateJob = (id, u) => {
+    _warnNotInvoiced(id, u);
     setJobs(previous => {
       const old=previous.find(job=>job.id===id);if(!old)return previous;
       const requested=jobCloseOutPatch(old,u);const patch={};

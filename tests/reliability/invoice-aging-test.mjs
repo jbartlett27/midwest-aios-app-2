@@ -93,7 +93,7 @@ for (const k of ['setBrainQuery', 'addSop', 'deleteSop', 'updateJob', 'addJob', 
 base.setPendingBrainEmail = (e) => { staged = e; };
 function Host(props) { const [h, setH] = React.useState([]); const [l, setL] = React.useState(false); return React.createElement(BrainPage, {...base, ...props, brainHistory: h, setBrainHistory: setH, brainLoading: l, setBrainLoading: setL}); }
 async function tool(name, input, props = {}) {
-  plan = [{content: [{type: 'tool_use', id: 'tu1', name, input}], stop_reason: 'tool_use'}]; bodies = []; staged = null; localStorage.clear();
+  plan = [{content: [{type: 'tool_use', id: 'tu1', name, input}], stop_reason: 'tool_use'}]; bodies = []; staged = null; localStorage.clear(); signedIn();
   document.body.innerHTML = '<div id="root"></div>'; const root = createRoot(document.getElementById('root'));
   await act(async () => root.render(React.createElement(Host, {customSops: sops(), currentUser: {name: 'T', email: 't@example.test', role: 'admin'}, userRole: 'admin', brainQuery: 'q', ...props})));
   const box = document.querySelector('input[placeholder]:not([type=file])'); await act(async () => { box.dispatchEvent(new window.KeyboardEvent('keydown', {key: 'Enter', bubbles: true})); }); await settle(); await settle();
